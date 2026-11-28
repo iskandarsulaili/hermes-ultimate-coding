@@ -69,6 +69,9 @@ SNAP_COMMITS=()
 # Fallback when every local commit is gone (history rewrite): vendored patch.
 # The patch lives at the REPO ROOT alongside install-ultimate.sh, not in tools/.
 CLI_PATCH="${CLI_PATCH_OVERRIDE:-$SRC_DIR/../hermes-toolset-fix.patch}"
+# The MODERN shape of core fix (1)/(6): authoritative toolset reader. Defined here because the
+# cli.py branch below must be able to apply it when upstream ships the non-blocking reader.
+PTV_PATCH="${PTV_PATCH_OVERRIDE:-$SRC_DIR/../hermes-core-patches/plugin-toolset-validity-blocking-reader.patch}"
 # Vendored whole-file fallbacks under hermes-core-patches/ (used when a rewrite also dropped the
 # fix commits, so `git checkout <sha> -- <file>` has no blob to restore from).
 WEBHOOK_VENDORED="${WEBHOOK_VENDORED_OVERRIDE:-$SRC_DIR/../hermes-core-patches/webhook.py}"
@@ -101,10 +104,25 @@ elif grep -qF "get_plugin_toolset_keys(" hermes_cli/toolset_validation.py 2>/dev
     # knows the nowait form reports a phantom "MISSING" the moment the fix is actually applied.
     echo "[self-heal] cli toolset-validation fix is provided upstream (authoritative reader) — nothing to re-apply."
 elif grep -qF "get_plugin_toolset_keys_nowait" hermes_cli/toolset_validation.py 2>/dev/null; then
-    # 2026-11 upstream shipped the NON-blocking reader here — that IS the defect this fix exists
-    # for (false "unknown toolset" warnings while discovery runs). Reported as MISSING on purpose
-    # so the port above gets applied.
-    echo "[self-heal] cli toolset-validation fix MISSING — upstream still validates via the non-blocking reader."
+    # 2026-11 upstream ships the NON-blocking reader here — that IS the defect this fix exists for
+    # (a plugin whose register() JIT-installs a dependency is judged an unknown toolset while
+    # discovery runs). Apply the PORTED patch. Reporting it and stopping would leave the defect in
+    # place after every `hermes update` — the exact silent-durability failure this script prevents.
+    echo "[self-heal] toolset validation uses the non-blocking reader — applying the ported fix..."
+    if [[ -f "$PTV_PATCH" ]] && git apply --3way "$PTV_PATCH" >/dev/null 2>&1; then
+        if grep -qF "def get_plugin_toolset_keys(" hermes_cli/plugins.py \
+           && grep -qF "get_plugin_toolset_keys()" hermes_cli/toolset_validation.py; then
+            # --only: never sweep a parallel session's staged work into this commit.
+            git commit -q --only hermes_cli/plugins.py hermes_cli/toolset_validation.py \
+                -m "fix(toolsets): judge saved toolset validity via the authoritative reader (self-heal re-apply)" || true
+            echo "[self-heal] toolset-validation fix re-applied from the ported patch."
+            changed=1
+        else
+            echo "[self-heal] ERROR: patch applied but the authoritative-reader markers are absent." >&2
+        fi
+    else
+        echo "[self-heal] ERROR: could not apply $PTV_PATCH (regenerate it against current upstream)." >&2
+    fi
 elif grep -qF "not in plugin_ts_keys" cli.py 2>/dev/null; then
     echo "[self-heal] cli toolset-validation fix already present (cli.py plugin_ts_keys form)."
 else

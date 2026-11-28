@@ -342,6 +342,56 @@ against the RUNNING core (`v0.23.4`, install HEAD `8fc0374447`), not against mem
 | F45 | S3 | `hermes-tps` registers no tools by design; its status-bar rendering can only be proven in a live TUI. Patch targets (`_get_status_bar_snapshot`, `_build_status_bar_text`, `_get_tui_terminal_width`) were verified present on the new `HermesCLI` by attribute probe. | **WIRING VERIFIED / render needs a TUI** — all three monkey-patch targets exist on `HermesCLI` under the new core; the hooks it counts from (`post_api_request`, `post_tool_call`) exist in 29/46 source files respectively. Not a defect. |
 | F46 | S2 | `graphify_query` answered every question with one irrelevant node. | **FIXED** — root cause was NOT the matcher: the served `graph.json` was a **truncated artifact from a cancelled build (368 nodes, 0 edges)**, so any traversal could only return its start node. A clean rebuild produced **2,178 nodes / 4,450 edges / 111 communities** and queries now return real traversals (measured below). Added `_graph_is_degenerate()` so a node-only artifact self-heals by rebuilding instead of silently disabling the tool. |
 
+## Second sweep (adversarial, on my OWN fixes) — F47–F51
+
+The first pass fixed real defects; this pass attacked the fixes themselves. Five more, all found by
+checking assumptions instead of re-reading my own code.
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| F47 | S1 | **The outcome contract died with the wrong TTL.** The contract fields lived on `_delivery_info`, which is pruned at `_idempotency_ttl` (**1 h**, correct for dedupe). But runs outlive it — ops workers have been measured at **32 s … 67 min** — so the longest runs had their `outcome_webhook`/`secret`/`delivery_id` deleted mid-run: no outcome POST, ledger stuck 'dispatched', no founder DM, concurrency slot never freed. Exactly the failure the contract exists to prevent. | **FIXED** — dedicated `_outcome_info` store (24 h TTL, 512-entry cap, oldest-first), populated at admission, written by `send()`, and merged with `_delivery_info` at POST time. Proven by 6 new checks incl. "outcome survives a delivery-TTL prune" → **20/20**. |
+| F48 | S1 | **My own self-heal change created a durability hole.** The new branch detected "upstream uses the non-blocking reader" and printed a message — but because it was an `elif`, it *skipped the repair block entirely*. After any `hermes update` the script would correctly diagnose the defect and then never fix it. | **FIXED + PROVEN** — the branch now applies the ported patch. Verified by simulating the reset: stash the fix (nowait present 2×, authoritative 0×) → apply patch → authoritative 1×, nowait 0×, result **byte-identical to the stashed version** (empty `git diff`), tests still **14/14**. |
+| F49 | S2 | **The graphify guard was wired into 1 of 7 paths.** `_auto_maintain_graph` (session start) validated degeneracy, but `_check_graph_exists` — the pre-check on every tool call — only tested file *existence*, so 6 of 7 call sites still served a truncated graph. | **FIXED** — the chokepoint now treats a degenerate artifact as a cache miss (removes it, falls through to rebuild). Verified: degenerate → `"status": "building"` + artifact removed; healthy → `None` + file kept. |
+| F50 | S2 | **That guard cost 18.2 ms per call** (parsing a 1.9 MB graph), on every graphify tool call, and would be far worse on a large repo. | **FIXED** — memoised on `(mtime, size)`: **0.021 ms** cached (≈870× faster), invalidation automatic when the build rewrites the file. |
+| F51 | S3 | `_find_free_port()` binds-then-releases, so another process can claim the port before Chromium does (TOCTOU) — a slow start presented as a hard failure. | **FIXED** — one retry on a fresh port when stderr indicates a bind conflict (guarded against recursion). |
+
+### Assumptions I checked and found SOUND (not defects)
+
+- **Steer cannot be used unauthenticated**: `_dispatch_agent_run` is reached only through
+  `_handle_webhook` → `_read_authenticated_body` (HMAC + timestamp freshness) → rate limit → dispatch.
+  The steer header is therefore honoured **after** authentication, never before.
+- **`self.handle_message(...)` exists** — `BasePlatformAdapter.handle_message` (base.py:3870); the steer
+  test had monkey-patched it, so this was an assumption until verified.
+- **`on_processing_complete` really is dispatched** for these runs — `_run_processing_hook` is called
+  with SUCCESS / FAILURE / CANCELLED from `_process_message_background`'s real turn lifecycle, not just
+  from my test.
+- **`self._global_secret` exists** (webhook.py:217) — used by the outcome secret fallback.
+
+### Durability proof for the core fixes (end-to-end, not asserted)
+
+The three vendored patches are regenerated from the **install base** (`8fc0374447` → current tree),
+not from `HEAD` — regenerating against a HEAD that already contains the fix silently emits only the
+increment, which would restore nothing after a real `hermes update`. Verified by doing it:
+
+1. `git checkout 8fc0374447 -- <the 6 files>` (markers drop to 0 — a genuine post-update state),
+2. apply `raw-ops-outcome-steer` + `human-decision-timeout` + `plugin-toolset-validity-blocking-reader`,
+3. every patch reports "Applied … cleanly", `exit=0`,
+4. all six files compare **IDENTICAL** to the fixed tree, and the upstream regression tests still pass
+   **14/14**.
+
+> Harness lesson (recorded because it produced a false negative): the first attempt piped
+> `git apply` through `head -1`, which closes the pipe early and sends SIGPIPE — the apply aborted
+> after its first file, making a working patch look broken. Never pipe a mutating command through a
+> pager/`head`.
+
+### Known semantic, documented rather than hidden
+
+The outcome POST fires on **turn** completion (`on_processing_complete`), so a steered session that
+runs several turns can emit more than one outcome for the same `delivery_id`. That is pre-existing
+behaviour of this contract (the bot's 60 s "ledger-lie" guard and `response_len` exist for exactly
+this), but it is a real difference from "one outcome per delivery" and is recorded here so nobody
+rediscovers it as a surprise.
+
 ## Batch plan (this pass)
 
 | Batch | Scope | Status |

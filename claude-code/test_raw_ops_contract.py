@@ -203,8 +203,57 @@ async def test_steer_accepted_when_running() -> None:
     check("steer is marked as a steer", bool(steered) and "steer, do not restart" in steered[0])
 
 
+async def test_outcome_survives_delivery_ttl_prune() -> None:
+    """A run longer than the idempotency TTL must STILL post its outcome.
+
+    ``_delivery_info`` is pruned at ``_idempotency_ttl`` (1 h) because it exists to dedupe retries.
+    Ops workers have been measured at 32 s .. 67 min, so a 1 h prune used to delete exactly the
+    longest runs' outcome_webhook/secret/delivery_id — the ledger then stayed 'dispatched' forever
+    with no founder DM and a concurrency slot never freed. The contract fields therefore live in the
+    long-lived ``_outcome_info`` store as well.
+    """
+    rec = Receiver()
+    adapter = make_adapter("c4", rec.url)
+    adapter._outcome_info = {"c4": dict(adapter._delivery_info["c4"])}
+    adapter._outcome_info["c4"]["last_response"] = "y" * 300
+    adapter._delivery_info.clear()          # simulate the TTL prune firing mid-run
+    await adapter._post_outcome_webhook(FakeEvent("c4"), FakeOutcome())
+    rec.stop()
+    check("outcome survives a delivery-TTL prune", len(rec.requests) == 1, f"n={len(rec.requests)}")
+    if rec.requests:
+        body = json.loads(rec.requests[0]["body"])
+        check("response_len preserved after prune", body.get("response_len") == 300,
+              str(body.get("response_len")))
+
+
+async def test_outcome_store_is_bounded() -> None:
+    """The long-lived store must not grow without bound (512 cap, oldest evicted)."""
+    adapter = make_adapter("c5", "")
+    adapter._outcome_info, adapter._outcome_info_created = {}, {}
+    adapter._outcome_ttl, adapter._outcome_info_max = 86400, 512
+    for i in range(600):
+        adapter._outcome_info[f"k{i}"] = {"delivery_id": f"d{i}"}
+        adapter._outcome_info_created[f"k{i}"] = float(i)
+    adapter._prune_outcome_info(599.0)
+    check("outcome store capped at 512", len(adapter._outcome_info) == 512, str(len(adapter._outcome_info)))
+    check("newest entries kept", "k599" in adapter._outcome_info and "k0" not in adapter._outcome_info)
+
+
+async def test_outcome_store_ttl() -> None:
+    """Entries older than the 24 h outcome TTL are dropped."""
+    adapter = make_adapter("c6", "")
+    adapter._outcome_info = {"old": {}, "fresh": {}}
+    adapter._outcome_info_created = {"old": 0.0, "fresh": 90_000.0}
+    adapter._outcome_ttl, adapter._outcome_info_max = 86400, 512
+    adapter._prune_outcome_info(90_000.0)
+    check("expired outcome entry dropped", "old" not in adapter._outcome_info)
+    check("fresh outcome entry kept", "fresh" in adapter._outcome_info)
+
+
 async def main() -> int:
     for fn in (test_success_post, test_no_url_is_silent, test_retry,
+               test_outcome_survives_delivery_ttl_prune, test_outcome_store_is_bounded,
+               test_outcome_store_ttl,
                test_steer_refused_when_not_running, test_steer_accepted_when_running):
         try:
             await fn()

@@ -1,8 +1,8 @@
 diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
-index 9c7ee6f086..b9b8de5126 100644
+index 9c7ee6f086..40b5ef5ecf 100644
 --- a/gateway/platforms/webhook.py
 +++ b/gateway/platforms/webhook.py
-@@ -226,6 +226,10 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -226,6 +226,19 @@ class WebhookAdapter(BasePlatformAdapter):
          self._delivery_info: dict[str, dict] = {}
          self._delivery_info_created: dict[str, float] = {}
          self._delivery_info_order: deque[tuple[float, str]] = deque()
@@ -10,10 +10,19 @@ index 9c7ee6f086..b9b8de5126 100644
 +        # A steer POST is refused (409) precisely when that task is gone, so the caller can fall back
 +        # to a fresh dispatch instead of believing a steer landed that never did.
 +        self._run_tasks: dict[str, asyncio.Task] = {}
++        # Outcome contract data, kept SEPARATE from _delivery_info on purpose: delivery_info is pruned
++        # at the idempotency TTL (1 h) because it only needs to dedupe retries, but a run can outlive
++        # that — ops workers have been measured at 32 s .. 67 min, so a 1 h prune silently deleted the
++        # outcome_webhook/secret/delivery_id of exactly the longest runs, and those are the ones the
++        # ledger most needs. This dict is bounded by count + its own long TTL instead.
++        self._outcome_info: dict[str, dict] = {}
++        self._outcome_info_created: dict[str, float] = {}
++        self._outcome_ttl: int = int(extra.get("outcome_ttl", 86400))  # 24 h
++        self._outcome_info_max: int = 512
          self.gateway_runner = None  # set externally; needed for cross-platform delivery
          # Idempotency is scoped to the authenticated route and routed profile: provider delivery
          # IDs are not globally unique across unrelated webhook endpoints.
-@@ -329,6 +333,14 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -329,6 +342,17 @@ class WebhookAdapter(BasePlatformAdapter):
          except Exception:
              logger.warning("[webhook] Destination unavailable for %s", chat_id, exc_info=True)
              return SendResult(success=False, error="Webhook destination unavailable or unauthorized")
@@ -23,12 +32,39 @@ index 9c7ee6f086..b9b8de5126 100644
 +        try:
 +            if chat_id in self._delivery_info:
 +                self._delivery_info[chat_id]["last_response"] = content
++            info = getattr(self, "_outcome_info", {}).get(chat_id)
++            if info is not None:
++                info["last_response"] = content
 +        except Exception:
 +            logger.debug("[webhook] could not record response text for %s", chat_id, exc_info=True)
          return await self._deliver_to(delivery, chat_id, content)
  
      async def _deliver_to(self, delivery: dict[str, Any], chat_id: str, content: str) -> SendResult:
-@@ -758,7 +770,39 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -344,6 +368,23 @@ class WebhookAdapter(BasePlatformAdapter):
+         logger.warning("[webhook] Unknown deliver type: %s", deliver_type)
+         return SendResult(success=False, error=f"Unknown deliver type: {deliver_type}")
+ 
++    def _prune_outcome_info(self, now: float) -> None:
++        """Bound the outcome store: long TTL sweep plus a hard count cap (drop oldest).
++
++        Deliberately NOT tied to ``_idempotency_ttl`` — see the comment in ``__init__``. Dropping an
++        entry here only loses a callback, never correctness of a delivery, so oldest-first is safe.
++        """
++        info, created = self._outcome_info, self._outcome_info_created
++        cutoff = now - self._outcome_ttl
++        for key in [k for k, at in created.items() if at < cutoff]:
++            info.pop(key, None)
++            created.pop(key, None)
++        overflow = len(info) - self._outcome_info_max
++        if overflow > 0:
++            for key, _at in sorted(created.items(), key=lambda kv: kv[1])[:overflow]:
++                info.pop(key, None)
++                created.pop(key, None)
++
+     def _prune_delivery_info(self, now: float) -> None:
+         """Drop delivery_info entries older than the idempotency TTL (bounds the dict by ``rate_limit * TTL``
+         even when runs never produce a final response)."""
+@@ -758,7 +799,39 @@ class WebhookAdapter(BasePlatformAdapter):
  
      async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                              event_type: str, delivery_id: str, now: float) -> web.Response:
@@ -69,7 +105,7 @@ index 9c7ee6f086..b9b8de5126 100644
          logger.info("[webhook] %s event=%s route=%s prompt_len=%d delivery=%s", request.method, event_type, route_name,
                      len(prompt), delivery_id)
          outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
-@@ -816,7 +860,13 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -816,7 +889,20 @@ class WebhookAdapter(BasePlatformAdapter):
              "deliver": route_config.get("deliver", "log"), "profile": profile,
              "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
              "route": route_name,
@@ -81,10 +117,17 @@ index 9c7ee6f086..b9b8de5126 100644
 +            "secret": route_config.get("secret", self._global_secret),
 +            "event_type": event_type,
 +            "delivery_id": delivery_id}
++        # Same contract data in the long-lived store (see _outcome_info in __init__).
++        self._outcome_info[session_chat_id] = {
++            "outcome_webhook": route_config.get("outcome_webhook", ""),
++            "secret": route_config.get("secret", self._global_secret),
++            "route": route_name, "event_type": event_type, "delivery_id": delivery_id}
++        self._outcome_info_created[session_chat_id] = now
++        self._prune_outcome_info(now)
          self._delivery_info_created[session_chat_id] = now
          self._delivery_info_order.append((now, session_chat_id))
          self._prune_delivery_info(now)
-@@ -846,6 +896,15 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -846,6 +932,15 @@ class WebhookAdapter(BasePlatformAdapter):
          task = asyncio.create_task(self._finalize_delivery(event, authority, receipt))
          self._background_tasks.add(task)
          task.add_done_callback(self._background_tasks.discard)
@@ -100,7 +143,7 @@ index 9c7ee6f086..b9b8de5126 100644
          return "accepted"
  
      async def _finalize_delivery(self, event, authority, receipt):
-@@ -864,6 +923,80 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -864,6 +959,84 @@ class WebhookAdapter(BasePlatformAdapter):
          except Exception:
              logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)
  
@@ -140,7 +183,11 @@ index 9c7ee6f086..b9b8de5126 100644
 +        in-flight concurrency slot is never freed. Signed with the same V2 scheme the caller uses
 +        (hex HMAC-SHA256 of ``"<timestamp>.<body>"``) so the receiver can verify it fail-closed.
 +        """
-+        delivery = self._delivery_info.get(getattr(event.source, "chat_id", "")) or {}
++        session_chat_id = getattr(event.source, "chat_id", "")
++        # Merge the short-lived delivery info with the long-lived outcome store: the contract fields
++        # live past the idempotency TTL there (long runs), while last_response is written to both.
++        delivery = dict(self._delivery_info.get(session_chat_id) or {})
++        delivery.update(getattr(self, "_outcome_info", {}).get(session_chat_id) or {})
 +        url = delivery.get("outcome_webhook")
 +        if not url:
 +            return

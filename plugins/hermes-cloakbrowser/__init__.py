@@ -391,7 +391,7 @@ process.on('SIGTERM', () => browser.close().then(() => process.exit(0)));
                 self._cleanup()
                 raise RuntimeError(f"Failed to start browser: {e}")
 
-    def _launch_cdp_fallback(self, port: int) -> str:
+    def _launch_cdp_fallback(self, port: int, _retry: bool = True) -> str:
         """Start a plain Chromium with a CDP endpoint (no CloakBrowser licence needed).
 
         Same protocol as the managed browser, so navigate/screenshot/html/close keep working
@@ -453,6 +453,11 @@ process.on('SIGTERM', () => browser.close().then(() => process.exit(0)));
             self._cleanup()
             if "No usable sandbox" not in last_error and "sandbox" not in last_error.lower():
                 break  # a different failure — retrying with --no-sandbox will not help
+        # TOCTOU: _find_free_port() binds-then-releases, so another process can take the port before
+        # Chromium does. One retry on a fresh port turns that race into a slow start instead of an error.
+        if _retry and ("bind" in last_error.lower() or "address already in use" in last_error.lower()):
+            logger.warning("fallback Chromium could not bind :%s — retrying on a fresh port", port)
+            return self._launch_cdp_fallback(_find_free_port(), _retry=False)
         raise RuntimeError(f"fallback Chromium did not expose CDP on :{port} — {last_error}")
 
     def stop(self) -> None:

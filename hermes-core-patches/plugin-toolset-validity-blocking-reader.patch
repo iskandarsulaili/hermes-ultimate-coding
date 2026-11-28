@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/plugins.py b/hermes_cli/plugins.py
-index 8dfe4b6d3d..398f00e281 100644
+index 8dfe4b6d3d..74bf121828 100644
 --- a/hermes_cli/plugins.py
 +++ b/hermes_cli/plugins.py
-@@ -982,6 +982,32 @@ def get_plugin_toolset_keys_nowait() -> set[str]:
+@@ -982,6 +982,36 @@ def get_plugin_toolset_keys_nowait() -> set[str]:
      return _nowait_plugin_set("toolset_keys", lambda _m: {ts_key for ts_key, _, _ in get_plugin_toolsets()})
  
  
@@ -21,7 +21,11 @@ index 8dfe4b6d3d..398f00e281 100644
 +    """
 +    try:
 +        if not getattr(get_plugin_manager(), "_discovered", False):
-+            _join_background_discovery()
++            if _join_background_discovery():
++                # Timed out: discovery is still running, so the authoritative set may be partial.
++                # Say so rather than presenting a partial answer as complete.
++                logger.warning("plugin toolset keys: discovery did not finish in time; "
++                               "falling back to the persisted set")
 +    except Exception:
 +        logger.debug("plugin toolset keys: discovery join skipped", exc_info=True)
 +    try:

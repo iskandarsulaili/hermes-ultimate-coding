@@ -1246,6 +1246,10 @@ def _tool_is_writing(tool_name: str, args: dict | None) -> bool:
 # =============================================================================
 
 
+_DEGENERATE_CACHE: dict[str, tuple[float, int, bool]] = {}
+_DEGENERATE_CACHE_MAX = 16
+
+
 def _graph_is_degenerate(path: str) -> bool:
     """True when graph.json exists but carries no relationships — a truncated build.
 
@@ -1253,19 +1257,31 @@ def _graph_is_degenerate(path: str) -> bool:
     traversal returns just its start node (measured: a 368-node / 0-edge artifact made
     ``graphify_query`` answer every question with one irrelevant node). Cheap to sniff and
     self-heals by rebuilding, so a bad artifact never silently disables the tool.
+
+    Result is memoised on (mtime, size): this runs on EVERY graphify tool call, and parsing a
+    multi-megabyte graph each time would cost ~18 ms here and far more on a large repo.
     """
     try:
-        resolved = Path(path)
-        if resolved.stat().st_size > 80_000_000:  # too large to sniff cheaply — assume valid
-            return False
-        data = json.loads(resolved.read_text(encoding="utf-8"))
-    except Exception:
+        st = Path(path).stat()
+    except OSError:
         return True
-    nodes = data.get("nodes") or []
-    edges = data.get("edges") or data.get("links") or []
-    if not nodes:
-        return True
-    return len(edges) == 0 and len(nodes) > 1
+    cached = _DEGENERATE_CACHE.get(path)
+    if cached and cached[0] == st.st_mtime and cached[1] == st.st_size:
+        return cached[2]
+    if st.st_size > 80_000_000:  # too large to sniff cheaply — assume valid
+        result = False
+    else:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            nodes = data.get("nodes") or []
+            edges = data.get("edges") or data.get("links") or []
+            result = (not nodes) or (len(edges) == 0 and len(nodes) > 1)
+        except Exception:
+            result = True
+    if len(_DEGENERATE_CACHE) >= _DEGENERATE_CACHE_MAX:
+        _DEGENERATE_CACHE.clear()
+    _DEGENERATE_CACHE[path] = (st.st_mtime, st.st_size, result)
+    return result
 
 
 def _quick_node_count(graph_path: str) -> Optional[int]:
@@ -1328,7 +1344,16 @@ def _check_graph_exists(graph_path: str) -> Optional[str]:
     """
     p = Path(graph_path)
     if p.exists():
-        return None
+        if not _graph_is_degenerate(graph_path):
+            return None
+        # Truncated artifact (a cancelled/timed-out build leaves node-only JSON): every traversal
+        # over it returns just its start node, which reads as "the tool is broken". It is a cache,
+        # so drop it and fall through to the normal rebuild path below.
+        logger.warning("graph.json at %s has no relationships (truncated build) — rebuilding", graph_path)
+        try:
+            p.unlink()
+        except OSError:
+            logger.debug("could not remove truncated graph %s", graph_path, exc_info=True)
 
     # Resolve project root directory
     if p.parent.name == "graphify-out":
