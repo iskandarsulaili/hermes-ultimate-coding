@@ -95,12 +95,16 @@ if grep -qF "$CLI_MARKER" cli.py; then
     echo "[self-heal] cli toolset-validation fix already present."
 elif grep -qF "plugin_ts_names" "$CLI_FIX_FILE" 2>/dev/null; then
     echo "[self-heal] cli toolset-validation fix is provided upstream ($CLI_FIX_FILE) — nothing to re-apply."
+elif grep -qF "get_plugin_toolset_keys(" hermes_cli/toolset_validation.py 2>/dev/null; then
+    # Our PORTED form: validity is judged through the authoritative (blocking) reader. Must be
+    # matched BEFORE the nowait branch — the fix REMOVES the nowait call, so a detector that only
+    # knows the nowait form reports a phantom "MISSING" the moment the fix is actually applied.
+    echo "[self-heal] cli toolset-validation fix is provided upstream (authoritative reader) — nothing to re-apply."
 elif grep -qF "get_plugin_toolset_keys_nowait" hermes_cli/toolset_validation.py 2>/dev/null; then
-    # 2026-11 upstream: validation moved to hermes_cli/toolset_validation.py and resolves
-    # plugin toolsets through the non-blocking reader. Recognise it BEFORE the marker
-    # check, or every run reports a permanently "missing" fix and burns a failing
-    # `git apply` on a file whose anchor no longer exists.
-    echo "[self-heal] cli toolset-validation fix is provided upstream (hermes_cli/toolset_validation.py) — nothing to re-apply."
+    # 2026-11 upstream shipped the NON-blocking reader here — that IS the defect this fix exists
+    # for (false "unknown toolset" warnings while discovery runs). Reported as MISSING on purpose
+    # so the port above gets applied.
+    echo "[self-heal] cli toolset-validation fix MISSING — upstream still validates via the non-blocking reader."
 elif grep -qF "not in plugin_ts_keys" cli.py 2>/dev/null; then
     echo "[self-heal] cli toolset-validation fix already present (cli.py plugin_ts_keys form)."
 else
