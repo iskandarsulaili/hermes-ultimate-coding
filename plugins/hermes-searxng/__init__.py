@@ -304,7 +304,14 @@ class _SearxngEngine:
                 data = r.json()
 
                 results = []
+                engines_seen: list[str] = []
                 for item in data.get("results", []):
+                    # SearXNG carries engine attribution PER RESULT (`engine` +
+                    # `engines`); there is no top-level `engines` key any more, so
+                    # reading one always reported "no engines used".
+                    for eng in item.get("engines") or ([item["engine"]] if item.get("engine") else []):
+                        if eng and eng not in engines_seen:
+                            engines_seen.append(eng)
                     results.append({
                         "url": item.get("url", ""),
                         "title": item.get("title", ""),
@@ -318,14 +325,20 @@ class _SearxngEngine:
                     if len(results) >= max_results:
                         break
 
+                # Current SearXNG no longer emits `number_of_results`; the honest
+                # count is how many results the backend actually returned (before
+                # our own truncation), not 0.
+                total_available = len(data.get("results", []))
+
                 return {
                     "results": results,
-                    "engines_used": list(data.get("engines", [])),
+                    "engines_used": engines_seen,
                     "suggestions": list(data.get("suggestions", [])),
                     "answers": [str(a) for a in data.get("answers", [])],
                     "infoboxes": [str(i) for i in data.get("infoboxes", [])],
-                    "number_of_results": data.get("number_of_results", 0),
+                    "number_of_results": data.get("number_of_results", total_available),
                     "paging": data.get("paging", False),
+                    "unresponsive_engines": data.get("unresponsive_engines", []),
                 }
 
             except Exception as e:
