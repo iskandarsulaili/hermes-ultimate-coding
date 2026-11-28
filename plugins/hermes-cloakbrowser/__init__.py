@@ -34,7 +34,9 @@ import json
 import logging
 import os
 import queue
+import shutil
 import signal
+import tempfile
 import urllib.error
 import urllib.request
 import socket
@@ -110,6 +112,61 @@ def _find_free_port() -> int:
         return s.getsockname()[1]
 
 
+# ── Licence-free CDP fallback ────────────────────────────────────────────────
+# CloakBrowser's npm package is licence-gated: without a key its launcher throws
+# CloakBrowserLicenseError before any browser starts, which used to leave all six
+# tools dead. Every tool in this plugin speaks plain CDP, so when no key is present
+# we can still drive a real Chromium — same protocol, same tools, only the stealth
+# fingerprinting layer is absent. Honest by construction: the engine is reported in
+# status/health, and a licence (CLOAKBROWSER_LICENSE_KEY or `cloakbrowser login`)
+# always takes precedence.
+_FALLBACK_ENABLED = os.environ.get("HERMES_CLOAKBROWSER_ALLOW_FALLBACK", "1").strip().lower() not in {
+    "0", "false", "no", "off",
+}
+
+
+def _licence_blocked(detail: str) -> bool:
+    """True when the failure is CloakBrowser's licence gate (not a real launch bug)."""
+    low = (detail or "").lower()
+    return "license" in low or "licence" in low
+
+
+def _find_fallback_chromium() -> Optional[str]:
+    """Locate a Chromium to drive over CDP when CloakBrowser cannot start.
+
+    Prefers the Playwright-pinned build (already installed for other tooling in this
+    environment), then any system Chrome/Chromium on PATH.
+    """
+    explicit = os.environ.get("HERMES_CLOAKBROWSER_FALLBACK_BINARY", "").strip()
+    if explicit and Path(explicit).is_file():
+        return explicit
+    roots = [
+        Path.home() / ".cache" / "ms-playwright",
+        Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")) if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else None,
+    ]
+    for root in [r for r in roots if r]:
+        # Playwright has shipped both chrome-linux/ and chrome-linux64/ layouts.
+        for pattern in ("chromium-*/chrome-linux64/chrome", "chromium-*/chrome-linux/chrome"):
+            for candidate in sorted(root.glob(pattern), reverse=True):
+                if candidate.is_file():
+                    return str(candidate)
+        for candidate in sorted(root.glob("chromium_headless_shell-*/chrome-linux*/headless_shell"), reverse=True):
+            if candidate.is_file():
+                return str(candidate)
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _fallback_profile_dir() -> str:
+    """Private user-data dir for the fallback browser (never the user's real profile)."""
+    base = Path(os.environ.get("HERMES_CLOAKBROWSER_STATE_DIR", str(Path.home() / ".cloakbrowser")))
+    base.mkdir(parents=True, exist_ok=True)
+    return tempfile.mkdtemp(prefix="cdp-fallback-", dir=str(base))
+
+
 # ── Process management (like LSP plugin manages language servers) ───────────
 class _CloakBrowserManager:
     """Manages the CloakBrowser subprocess lifecycle and CDP connection.
@@ -122,6 +179,11 @@ class _CloakBrowserManager:
         self._process: Optional[subprocess.Popen] = None
         self._port: int = 0
         self._ws_url: Optional[str] = None
+        # Which engine is actually serving CDP: "cloakbrowser" (stealth, licensed) or
+        # "chromium-cdp-fallback" (licence-free plain Chromium). Reported in health so a
+        # caller never has to GUESS whether a session is stealth-capable.
+        self._engine: str = "cloakbrowser"
+        self._profile_dir: Optional[str] = None
         self._ws_conn: Any = None  # Persistent WebSocket connection
         self._msg_id: int = 0
         self._stopped = False
@@ -311,8 +373,87 @@ process.on('SIGTERM', () => browser.close().then(() => process.exit(0)));
                 return cdp_url
 
             except Exception as e:
+                # Licence gate (not a launch bug): fall back to a plain Chromium over CDP so the
+                # six tools stay usable. A licence, when present, always wins — this only runs
+                # after CloakBrowser itself refused to start.
+                if _licence_blocked(str(e)) and _FALLBACK_ENABLED:
+                    logger.warning(
+                        "CloakBrowser licence unavailable — starting the licence-free CDP fallback "
+                        "(plain Chromium: tools work, stealth fingerprinting does not).")
+                    self._cleanup()
+                    try:
+                        return self._launch_cdp_fallback(
+                            _DEFAULT_PORT if _DEFAULT_PORT else _find_free_port())
+                    except Exception as fallback_error:
+                        raise RuntimeError(
+                            f"Failed to start browser: {e} "
+                            f"(licence-free CDP fallback also failed: {fallback_error})") from fallback_error
                 self._cleanup()
                 raise RuntimeError(f"Failed to start browser: {e}")
+
+    def _launch_cdp_fallback(self, port: int) -> str:
+        """Start a plain Chromium with a CDP endpoint (no CloakBrowser licence needed).
+
+        Same protocol as the managed browser, so navigate/screenshot/html/close keep working
+        unchanged. Reports ``engine="chromium-cdp-fallback"`` in health so callers can tell a
+        stealth session from this one instead of assuming.
+        """
+        binary = _find_fallback_chromium()
+        if not binary:
+            raise RuntimeError(
+                "no CloakBrowser licence and no local Chromium found — set "
+                "CLOAKBROWSER_LICENSE_KEY (free key: `cloakbrowser login`) or install Chromium / "
+                "HERMES_CLOAKBROWSER_FALLBACK_BINARY")
+        profile = _fallback_profile_dir()
+        self._profile_dir = profile
+        width, _, height = _DEFAULT_VIEWPORT.partition("x")
+        base_args = [
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-dev-shm-usage",
+            "--window-size=" + f"{width or 1920},{height or 1080}",
+        ]
+        if _DEFAULT_HEADLESS:
+            base_args.append("--headless=new")
+
+        # Try WITH the sandbox first: it is the security boundary that matters when this
+        # browser renders untrusted pages. Only if Chromium refuses to start because
+        # unprivileged user namespaces are unavailable (Ubuntu 23.10+/AppArmor — a known
+        # distro-level restriction, and the same case Playwright's own containers handle)
+        # retry once with --no-sandbox, which is safe-ish here: throwaway profile, no
+        # user data, no logged-in session.
+        last_error = ""
+        for extra in ([], ["--no-sandbox"]):
+            self._process = subprocess.Popen(
+                [binary, *base_args, *extra],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=_browser_env(),
+                start_new_session=(os.name == "posix"),
+            )
+            self._port = port
+            self._engine = "chromium-cdp-fallback"
+            deadline = time.time() + _START_TIMEOUT_S
+            resolved = None
+            while time.time() < deadline and self._process.poll() is None:
+                resolved = self._resolve_cdp_ws(port, deadline)
+                if resolved:
+                    break
+                time.sleep(0.2)
+            if resolved:
+                self._ws_url = resolved
+                logger.info("Fallback Chromium started%s: PID=%s, CDP=%s",
+                            " (--no-sandbox)" if extra else "", self._process.pid, resolved)
+                return resolved
+            last_error = self._drain_stderr()[:400]
+            self._cleanup()
+            if "No usable sandbox" not in last_error and "sandbox" not in last_error.lower():
+                break  # a different failure — retrying with --no-sandbox will not help
+        raise RuntimeError(f"fallback Chromium did not expose CDP on :{port} — {last_error}")
 
     def stop(self) -> None:
         """Stop the browser process and close CDP connection."""
@@ -504,6 +645,11 @@ process.on('SIGTERM', () => browser.close().then(() => process.exit(0)));
                 # Reap any grandchildren the launcher left behind on a clean exit.
                 self._kill_process_group(self._process)
             self._process = None
+        # Remove the fallback's throwaway profile so repeated launches never accumulate
+        # browser profiles on disk (owner rule: no unbounded growth).
+        if getattr(self, "_profile_dir", None):
+            shutil.rmtree(self._profile_dir, ignore_errors=True)
+            self._profile_dir = None
         self._port = 0
         self._ws_url = None
 
@@ -520,6 +666,8 @@ process.on('SIGTERM', () => browser.close().then(() => process.exit(0)));
             "port": self._port,
             "ws_url": self._ws_url,
             "process": self._process.pid if self._process else None,
+            "engine": self._engine,
+            "stealth": self._engine == "cloakbrowser",
         }
 
 

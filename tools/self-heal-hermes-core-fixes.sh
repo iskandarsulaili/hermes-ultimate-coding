@@ -59,7 +59,12 @@ WEBHOOK_COMMITS=(a22a2b0944 f15e3fa1c8)
 # Applied by targeted text edit (anchored on the stock constant + the three call sites).
 SNAP_MARKER="HERMES-CORE-FIX(pre-update-snapshot-max-file-size-config)"
 SNAP_FILE="hermes_cli/update_cmd_maint.py"
-SNAP_COMMITS=(77d83c65e)
+# Intentionally EMPTY. Restoring this file from a local commit is unsafe: the recorded commit
+# (77d83c65e) predates upstream's `followups=` parameter on `_run_post_update_maintenance`, so a
+# commit-restore silently reverted it and the post-update maintenance step then died with
+# "got an unexpected keyword argument 'followups'". The targeted anchor edit below composes with
+# any upstream version and warns instead of guessing, so it is always the correct path here.
+SNAP_COMMITS=()
 
 # Fallback when every local commit is gone (history rewrite): vendored patch.
 # The patch lives at the REPO ROOT alongside install-ultimate.sh, not in tools/.
@@ -67,6 +72,12 @@ CLI_PATCH="${CLI_PATCH_OVERRIDE:-$SRC_DIR/../hermes-toolset-fix.patch}"
 # Vendored whole-file fallbacks under hermes-core-patches/ (used when a rewrite also dropped the
 # fix commits, so `git checkout <sha> -- <file>` has no blob to restore from).
 WEBHOOK_VENDORED="${WEBHOOK_VENDORED_OVERRIDE:-$SRC_DIR/../hermes-core-patches/webhook.py}"
+# The same fix as a PATCH, which is what should be used: a whole-file snapshot silently REVERTS
+# every upstream change made after it was captured (measured: `_is_usable_secret` secret hardening
+# was dropped this way). A patch either applies or fails loudly, leaving upstream intact.
+# Regenerate after porting the fix onto a newer upstream:
+#   git -C "$REPO" diff HEAD -- gateway/platforms/webhook.py > hermes-core-patches/raw-ops-outcome-steer.patch
+WEBHOOK_PATCH="${WEBHOOK_PATCH_OVERRIDE:-$SRC_DIR/../hermes-core-patches/raw-ops-outcome-steer.patch}"
 
 [[ -f "$REPO/cli.py" ]] || { echo "[self-heal] no cli.py at $REPO — nothing to do"; exit 0; }
 cd "$REPO"
@@ -84,6 +95,12 @@ if grep -qF "$CLI_MARKER" cli.py; then
     echo "[self-heal] cli toolset-validation fix already present."
 elif grep -qF "plugin_ts_names" "$CLI_FIX_FILE" 2>/dev/null; then
     echo "[self-heal] cli toolset-validation fix is provided upstream ($CLI_FIX_FILE) — nothing to re-apply."
+elif grep -qF "get_plugin_toolset_keys_nowait" hermes_cli/toolset_validation.py 2>/dev/null; then
+    # 2026-11 upstream: validation moved to hermes_cli/toolset_validation.py and resolves
+    # plugin toolsets through the non-blocking reader. Recognise it BEFORE the marker
+    # check, or every run reports a permanently "missing" fix and burns a failing
+    # `git apply` on a file whose anchor no longer exists.
+    echo "[self-heal] cli toolset-validation fix is provided upstream (hermes_cli/toolset_validation.py) — nothing to re-apply."
 elif grep -qF "not in plugin_ts_keys" cli.py 2>/dev/null; then
     echo "[self-heal] cli toolset-validation fix already present (cli.py plugin_ts_keys form)."
 else
@@ -181,16 +198,10 @@ else
             changed=1
         else
             # Fallback for a history rewrite that also dropped the local commits (their blobs are
-            # unreachable). A targeted edit is impossible here -- the contract spans a dozen regions --
-            # so restore the vendored FULL file, which is the tested artifact.
-            if [[ -f "$WEBHOOK_VENDORED" ]]; then
-                if "$PYTHON_BIN" - "$WEBHOOK_VENDORED" "$WH" <<'PYEOF' || true
-import shutil, sys
-src, dst = sys.argv[1], sys.argv[2]
-shutil.copyfile(src, dst)
-print(f"[self-heal] restored {dst} from {src}")
-PYEOF
-                then
+            # unreachable). Apply the PATCH: it lands on top of whatever upstream now has and fails
+            # loudly when it no longer fits, instead of silently reverting upstream the way a
+            # whole-file snapshot does.
+            if [[ -f "$WEBHOOK_PATCH" ]] && git apply --3way "$WEBHOOK_PATCH" 2>/dev/null; then
                     missing_check=0
                     for m in "${WEBHOOK_MARKERS[@]}"; do
                         grep -qF "$m" "$WH" || missing_check=1
@@ -198,14 +209,13 @@ PYEOF
                     if [[ $missing_check -eq 0 ]]; then
                         git commit -q --only "$WH" \
                             -m "fix(webhook): restore raw-ops outcome callback + steer routing (self-heal re-apply)" || true
-                        echo "[self-heal] webhook fix restored from vendored file."
+                        echo "[self-heal] webhook fix re-applied from the vendored patch."
                         changed=1
                     else
-                        echo "[self-heal] ERROR: vendored webhook file is missing markers." >&2
+                        echo "[self-heal] ERROR: webhook patch applied but the markers are missing." >&2
                     fi
-                fi
             else
-                echo "[self-heal] ERROR: webhook fix could not be restored (no local commit, no vendored file at $WEBHOOK_VENDORED)." >&2
+                echo "[self-heal] ERROR: webhook fix could not be re-applied (no local commit, and $WEBHOOK_PATCH did not apply). Upstream has moved — port the fix onto it and regenerate the patch." >&2
             fi
         fi
     fi
@@ -423,6 +433,12 @@ elif grep -qF "$PTV_MARKER" hermes_cli/toolset_validation.py; then
 elif grep -qF "get_plugin_toolset_keys()" hermes_cli/toolset_validation.py 2>/dev/null; then
     # Upstream adopted the fix directly (no marker comment).
     echo "[self-heal] plugin-toolset blocking-reader fix is provided upstream (no marker) — nothing to re-apply."
+elif grep -qF "get_plugin_toolset_keys_nowait" hermes_cli/toolset_validation.py 2>/dev/null; then
+    # 2026-11 upstream: the reader is now the *_nowait variant (live registry when discovery
+    # finished, last-launch persisted keys while a scan runs). Same contract as the fix, so
+    # there is nothing to re-apply — matching only the old `get_plugin_toolset_keys()` form
+    # made this section report a phantom ERROR on every run.
+    echo "[self-heal] plugin-toolset blocking-reader fix is provided upstream (nowait reader) — nothing to re-apply."
 else
     echo "[self-heal] plugin-toolset blocking-reader fix MISSING — re-applying..."
     ptv_restored=0
@@ -460,7 +476,11 @@ if [[ $changed -eq 1 ]]; then
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     fi
 
-    if ! command -v systemctl >/dev/null 2>&1; then
+    if [[ "${SELF_HEAL_NO_GATEWAY_RELOAD:-0}" == "1" ]]; then
+        # Callers running INSIDE the gateway process (or a sandbox that refuses gateway
+        # restarts) must be able to apply the fixes without being killed mid-run.
+        echo "[self-heal] gateway reload skipped (SELF_HEAL_NO_GATEWAY_RELOAD=1) — restart it from a shell."
+    elif ! command -v systemctl >/dev/null 2>&1; then
         echo "[self-heal] systemd not available — reload manually if needed."
     elif systemctl --user is-active --quiet hermes-gateway.service 2>/dev/null; then
         echo "[self-heal] restarting hermes-gateway to serve the restored code..."

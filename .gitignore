@@ -57,3 +57,6 @@ hermes-local-test/
 
 # Graphify generated artifacts (keep graph.json, ignore auto-generated caches)
 graphify-out/cache/
+
+# graphify build artifacts (regenerated per project; not source)
+graphify-out/

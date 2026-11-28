@@ -1,0 +1,183 @@
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 9c7ee6f086..b9b8de5126 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -226,6 +226,10 @@ class WebhookAdapter(BasePlatformAdapter):
+         self._delivery_info: dict[str, dict] = {}
+         self._delivery_info_created: dict[str, float] = {}
+         self._delivery_info_order: deque[tuple[float, str]] = deque()
++        # HERMES-CORE-FIX(raw-ops-outcome): session_chat_id -> the task that finishes this delivery.
++        # A steer POST is refused (409) precisely when that task is gone, so the caller can fall back
++        # to a fresh dispatch instead of believing a steer landed that never did.
++        self._run_tasks: dict[str, asyncio.Task] = {}
+         self.gateway_runner = None  # set externally; needed for cross-platform delivery
+         # Idempotency is scoped to the authenticated route and routed profile: provider delivery
+         # IDs are not globally unique across unrelated webhook endpoints.
+@@ -329,6 +333,14 @@ class WebhookAdapter(BasePlatformAdapter):
+         except Exception:
+             logger.warning("[webhook] Destination unavailable for %s", chat_id, exc_info=True)
+             return SendResult(success=False, error="Webhook destination unavailable or unauthorized")
++        # HERMES-CORE-FIX(raw-ops-outcome): the final delivered text is the caller contract's
++        # ``response_len`` (and its 0 < len < 200 "truncated fallback" discriminator). Written onto the
++        # SAME dict the outcome POST reads, so it is TTL-pruned with the rest of the delivery info.
++        try:
++            if chat_id in self._delivery_info:
++                self._delivery_info[chat_id]["last_response"] = content
++        except Exception:
++            logger.debug("[webhook] could not record response text for %s", chat_id, exc_info=True)
+         return await self._deliver_to(delivery, chat_id, content)
+ 
+     async def _deliver_to(self, delivery: dict[str, Any], chat_id: str, content: str) -> SendResult:
+@@ -758,7 +770,39 @@ class WebhookAdapter(BasePlatformAdapter):
+ 
+     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
+                             event_type: str, delivery_id: str, now: float) -> web.Response:
+-        """Acknowledge only after the authority commits the immutable delivery."""
++        """Acknowledge only after the authority commits the immutable delivery.
++
++        Steer (HERMES-CORE-FIX(raw-ops-outcome)): a follow-up that names an ORIGINAL delivery id in
++        ``X-Hermes-Steer-Delivery`` is routed INTO that delivery's still-running session instead of
++        spawning a second worker — a second concurrent ops agent both doubles LLM spend and races the
++        first one's edits. Refused (409) when that session is no longer running, so the caller can
++        fall back to a fresh dispatch.
++        """
++        steer_target = request.headers.get("X-Hermes-Steer-Delivery", "")
++        if steer_target:
++            steer_session = _WebhookDeliveryIdentity.from_parts(profile, route_name, steer_target).session_chat_id
++            if not self._session_is_running(steer_session):
++                logger.info("[webhook] steer refused (no running session) route=%s target=%s",
++                            route_name, steer_target)
++                return web.json_response({"status": "no_running_session", "delivery_id": steer_target},
++                                         status=409)
++            steer_prompt = f"[FOLLOW-UP while you are still working — steer, do not restart]\n\n{prompt}"
++            # Re-enter the SAME session through the normal inbound path rather than reaching into the
++            # runner: the session guard is held by the live run, so the gateway's own busy handling
++            # steers the text into the running agent (or queues it for its next turn).
++            steer_source = self.build_source(chat_id=steer_session, chat_name=f"webhook/{route_name}",
++                                             chat_type="webhook", user_id=f"webhook:{route_name}",
++                                             user_name=route_name)
++            if profile and isinstance(profile, str):
++                steer_source.profile = profile
++            steer_event = MessageEvent(text=steer_prompt, message_type=MessageType.TEXT, source=steer_source,
++                                       raw_message=payload, message_id=f"{steer_target}:steer:{delivery_id}")
++            steer_task = asyncio.create_task(self.handle_message(steer_event))
++            self._background_tasks.add(steer_task)
++            steer_task.add_done_callback(self._background_tasks.discard)
++            logger.info("[webhook] steered running session for delivery %s route=%s", steer_target, route_name)
++            return web.json_response({"status": "steered", "route": route_name, "event": event_type,
++                                      "delivery_id": steer_target}, status=200)
+         logger.info("[webhook] %s event=%s route=%s prompt_len=%d delivery=%s", request.method, event_type, route_name,
+                     len(prompt), delivery_id)
+         outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
+@@ -816,7 +860,13 @@ class WebhookAdapter(BasePlatformAdapter):
+             "deliver": route_config.get("deliver", "log"), "profile": profile,
+             "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
+             "route": route_name,
+-            "mirror": route_config.get("mirror_to_session") is True}
++            "mirror": route_config.get("mirror_to_session") is True,
++            # HERMES-CORE-FIX(raw-ops-outcome): fields the outcome POST needs at run end. Carried on the
++            # delivery dict (TTL-pruned with it) so the completion hook needs no route reverse-lookup.
++            "outcome_webhook": route_config.get("outcome_webhook", ""),
++            "secret": route_config.get("secret", self._global_secret),
++            "event_type": event_type,
++            "delivery_id": delivery_id}
+         self._delivery_info_created[session_chat_id] = now
+         self._delivery_info_order.append((now, session_chat_id))
+         self._prune_delivery_info(now)
+@@ -846,6 +896,15 @@ class WebhookAdapter(BasePlatformAdapter):
+         task = asyncio.create_task(self._finalize_delivery(event, authority, receipt))
+         self._background_tasks.add(task)
+         task.add_done_callback(self._background_tasks.discard)
++        # HERMES-CORE-FIX(raw-ops-outcome): track the delivery's completion task so a steer can tell
++        # "still working" from "finished". Cleared when the task settles (or crashes).
++        self._run_tasks[session_chat_id] = task
++
++        def _clear_run_task(_t, _key=session_chat_id):
++            if self._run_tasks.get(_key) is _t:
++                self._run_tasks.pop(_key, None)
++
++        task.add_done_callback(_clear_run_task)
+         return "accepted"
+ 
+     async def _finalize_delivery(self, event, authority, receipt):
+@@ -864,6 +923,80 @@ class WebhookAdapter(BasePlatformAdapter):
+         except Exception:
+             logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)
+ 
++    # HERMES-CORE-FIX(raw-ops-outcome)
++    def _session_is_running(self, session_chat_id: str) -> bool:
++        """True when ``session_chat_id`` currently has a live delivery task.
++
++        Tracks the completion task per session chat id instead of "any task in ``_background_tasks``":
++        that set also holds steers, coalesced admissions and unrelated deliveries, so a coarse check
++        would answer 'steered' for a steer that never landed — indistinguishable, to the caller, from
++        success.
++        """
++        task = self._run_tasks.get(session_chat_id)
++        return task is not None and not task.done()
++
++    async def on_processing_complete(self, event: MessageEvent, outcome) -> None:
++        """Fire the route's outcome webhook, then keep the base class's reaction behaviour.
++
++        HERMES-CORE-FIX(raw-ops-outcome): upstream dropped this override in the durable-admission
++        refactor, but the base hook is still dispatched at the true end of a turn
++        (``gateway/run_turn.py`` / ``BasePlatformAdapter._run_processing_hook``) — so it is the correct
++        place for a terminal-outcome callback.
++        """
++        try:
++            await self._post_outcome_webhook(event, outcome)
++        except Exception:  # the caller contract must never break session bookkeeping
++            logger.debug("[webhook] outcome webhook failed for %s",
++                         getattr(getattr(event, "source", None), "chat_id", "?"), exc_info=True)
++        await super().on_processing_complete(event, outcome)
++
++    # HERMES-CORE-FIX(raw-ops-outcome)
++    async def _post_outcome_webhook(self, event: MessageEvent, outcome) -> None:
++        """POST the run's terminal outcome to the route's ``outcome_webhook``.
++
++        The bot keeps a dispatch ledger keyed by ``delivery_id``; without this POST every worker ends
++        while the ledger stays 'dispatched' forever — no founder DM on failure, no reattempt, and the
++        in-flight concurrency slot is never freed. Signed with the same V2 scheme the caller uses
++        (hex HMAC-SHA256 of ``"<timestamp>.<body>"``) so the receiver can verify it fail-closed.
++        """
++        delivery = self._delivery_info.get(getattr(event.source, "chat_id", "")) or {}
++        url = delivery.get("outcome_webhook")
++        if not url:
++            return
++        response = str(delivery.get("last_response") or "")
++        body = json.dumps({
++            "route": delivery.get("route", ""),
++            "delivery_id": delivery.get("delivery_id", "") or event.message_id,
++            "event_type": delivery.get("event_type", ""),
++            "outcome": getattr(outcome, "value", outcome),
++            "response_len": len(response),
++        }).encode("utf-8")
++        headers = {"Content-Type": "application/json", "X-Webhook-Original-Delivery": event.message_id}
++        secret = delivery.get("secret") or ""
++        if secret:
++            ts = str(int(time.time()))
++            headers["X-Webhook-Timestamp"] = ts
++            headers["X-Webhook-Signature-V2"] = _hex_hmac(secret, ts.encode() + b"." + body)
++        # FRESH session per attempt: the gateway loop must not block, and a pooled client hides a dead
++        # connection as a hang instead of a clean retryable error.
++        import aiohttp  # local import: only the outcome path needs the client
++        last = "not attempted"
++        for attempt in range(4):
++            try:
++                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
++                    async with session.post(url, data=body, headers=headers) as resp:
++                        if resp.status < 400:
++                            logger.info("[webhook] outcome posted for delivery %s (status=%s, len=%d)",
++                                        event.message_id, resp.status, len(response))
++                            return
++                        last = f"HTTP {resp.status}"
++            except Exception as exc:
++                last = f"{type(exc).__name__}: {exc}"
++            if attempt < 3:
++                await asyncio.sleep(3 + 2 * attempt)  # 3s/5s/7s — covers a bot restart window
++        logger.warning("[webhook] outcome webhook undelivered for delivery %s after 4 attempts: %s",
++                       event.message_id, last)
++
+     async def _end_webhook_session(self, event: MessageEvent, session_chat_id: str) -> None:
+         from gateway.platforms.webhook_ingress import finalize_webhook
+         binding = getattr(event, '_webhook_receipt', None)

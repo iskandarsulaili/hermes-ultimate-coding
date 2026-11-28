@@ -955,6 +955,10 @@ def _check_and_auto_build(cwd: str | None = None) -> str | None:
         return "auto-build started"
 
     # Graph exists — check staleness
+    if _graph_is_degenerate(graph_path):
+        logger.warning("Auto-build: %s has no relationships (truncated build) — rebuilding", graph_path)
+        _start_background_build(graph_path, cwd, update=False)
+        return "rebuild started (degenerate graph)"
     graph_mtime = graph_path_obj.stat().st_mtime
     if _source_files_changed_since(cwd, graph_mtime):
         logger.info("Auto-update: source files changed since last graph build — starting incremental update")
@@ -1240,6 +1244,28 @@ def _tool_is_writing(tool_name: str, args: dict | None) -> bool:
 # =============================================================================
 # Helper
 # =============================================================================
+
+
+def _graph_is_degenerate(path: str) -> bool:
+    """True when graph.json exists but carries no relationships — a truncated build.
+
+    A cancelled or timed-out build can leave a node-only graph behind. Treated as valid, every
+    traversal returns just its start node (measured: a 368-node / 0-edge artifact made
+    ``graphify_query`` answer every question with one irrelevant node). Cheap to sniff and
+    self-heals by rebuilding, so a bad artifact never silently disables the tool.
+    """
+    try:
+        resolved = Path(path)
+        if resolved.stat().st_size > 80_000_000:  # too large to sniff cheaply — assume valid
+            return False
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except Exception:
+        return True
+    nodes = data.get("nodes") or []
+    edges = data.get("edges") or data.get("links") or []
+    if not nodes:
+        return True
+    return len(edges) == 0 and len(nodes) > 1
 
 
 def _quick_node_count(graph_path: str) -> Optional[int]:

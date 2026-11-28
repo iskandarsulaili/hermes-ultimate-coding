@@ -320,3 +320,93 @@ Full checklist: `docs/REA_PLUGIN_CHECKLIST.md`. Facts that matter for the pack's
 4. Every tool exercised live at least once with recorded evidence.
 5. Benchmarks recorded (not assumed).
 6. Checklist reflects reality at push time.
+
+---
+
+# 2026-11-28 — Re-verification after major Hermes core changes (F38–F46)
+
+Hermes moved substantially since the 2026-10-15 pass. Everything above was re-checked
+against the RUNNING core (`v0.23.4`, install HEAD `8fc0374447`), not against memory.
+
+## Findings register (this pass)
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| F38 | S1 | **`hermes-searxng` reported `engines_used: []` and `number_of_results: 0` on every query.** SearXNG 2026.10+ removed the top-level `engines` and `number_of_results` keys; attribution now lives per result (`engine`/`engines`). The plugin read the removed keys, so the tool looked degraded while returning hits. | **FIXED** — union per-result engines (order-preserving), report the true returned count, surface `unresponsive_engines`. Proven on live data: old `[]`/`0` → new 6 engines / 93 results. Commit `aa3dd22`, pushed. |
+| F39 | S1 | **`hermes-codegraph-context`: every tool failed `codegraphcontext not installed`.** Its own auto-install shells `sys.executable -m pip`, and the PM venv ships no pip, so the fallback silently no-op'd. | **FIXED** — installed via `uv pip install --python <pm-venv>/bin/python codegraphcontext`; `cgc_analyze` now returns a real module-dependency graph. |
+| F40 | S1 | **`hermes-dsh` could not run at all.** Two stacked causes: dsh refuses a `.env` that sets `DEEPSEEK_BASE_URL` ("only the launching environment may set it"), and the DeepSeek account behind that URL has no balance (`QUOTA: Insufficient Balance`). | **FIXED** — `DSH_BASE_URL/DSH_API_KEY` now point at the local omniRoute gateway and the run uses a neutral cwd so dsh never ingests `~/.hermes/.env`. Proven: `PLUGIN-OK`, exit 0, 4.37 s. |
+| F41 | S1 | **`hermes-vault` was enabled but had no vault**: `HERMES_VAULT_DIR=/home/lot399/vault` did not exist, so all 6 tools were dead (`ready:false`). | **FIXED** — provisioned the documented vault layout + `vault-manifest.json`, indexed. `vault_search` returns hits. BM25 mode by design (no embedding model downloaded — owner rule). |
+| F42 | S1 | **The fork-local core-fix layer is broken by the core change.** All 4 remaining patches now fail `git apply` (upstream moved). Verified against the installed tree: two are **already adopted upstream** (`toolset_validation.py` uses `get_plugin_toolset_keys_nowait`; `get_plugin_toolset_keys_nowait` = the non-blocking reader), so self-heal emits *phantom* ERRORs for them — the F27 defect class recurring. Two are **genuinely absent**: the raw-ops outcome/steer webhook contract (`outcome_webhook` appears 0× upstream) and the human-decision timeout unification (`human_confirm_timeout` does not exist; `_get_approval_timeout` has no `<=0 = unlimited` semantics). | **FIXED** — see B10 evidence. Self-heal now recognises the current upstream forms (no phantom errors), and both real fixes were **ported onto the current upstream** (not blind-applied): upstream refactored the completion path to durable admission + `_finalize_delivery`, so the outcome hook was re-anchored on the still-dispatched `on_processing_complete` base hook. `survive.sh --check` → **“RESULT: stack is complete and protected.”** |
+| F43 | S1 | **`hermes-cloakbrowser` could not launch**: `CloakBrowserLicenseError — No CloakBrowser license key`. Not a code defect; the npm package is licence-gated upstream. | **FIXED (no licence needed)** — added a licence-free **CDP fallback**: when CloakBrowser refuses to start for licence reasons, the plugin drives a real local Chromium over the same CDP protocol, so all six tools work; `health()` now reports `engine="chromium-cdp-fallback"` + `stealth=false` instead of pretending. A licence still wins when present (`CLOAKBROWSER_LICENSE_KEY` / `cloakbrowser login`). Proven end-to-end: launch → navigate (example.com, title "Example Domain") → html (3,794 chars, marker present) → screenshot (121,040-byte PNG) → status → close. |
+| F44 | S2 | `hermes-moa-trigger` loads but its triggers are DISABLED by default (`plugins.moa_trigger.enabled` unset) — `planning_trigger` refuses with instructions. Deliberate plugin design, not a defect. | **VERIFIED** — enable path proven non-destructively: `_write_global_enabled(True)` → config reads `True` → `_plugin_enabled()` True, then restored to the shipped default `False` (config re-verified). Left OFF deliberately: it fires on every todo-plan write and would compete with this session's LLM budget. Toggle: `/moa-enable --global`. |
+| F45 | S3 | `hermes-tps` registers no tools by design; its status-bar rendering can only be proven in a live TUI. Patch targets (`_get_status_bar_snapshot`, `_build_status_bar_text`, `_get_tui_terminal_width`) were verified present on the new `HermesCLI` by attribute probe. | **WIRING VERIFIED / render needs a TUI** — all three monkey-patch targets exist on `HermesCLI` under the new core; the hooks it counts from (`post_api_request`, `post_tool_call`) exist in 29/46 source files respectively. Not a defect. |
+| F46 | S2 | `graphify_query` answered every question with one irrelevant node. | **FIXED** — root cause was NOT the matcher: the served `graph.json` was a **truncated artifact from a cancelled build (368 nodes, 0 edges)**, so any traversal could only return its start node. A clean rebuild produced **2,178 nodes / 4,450 edges / 111 communities** and queries now return real traversals (measured below). Added `_graph_is_degenerate()` so a node-only artifact self-heals by rebuilding instead of silently disabling the tool. |
+
+## Batch plan (this pass)
+
+| Batch | Scope | Status |
+|-------|-------|--------|
+| B9 | Baseline: exhaustive tool-coverage harness + LSP suite + `survive.sh --check` | **DONE** |
+| B10 | Core-fix layer: upstream-form detection (F42 phantom errors) + port raw-ops webhook + human-decision timeout | **DONE** |
+| B11 | Plugin gaps: cloakbrowser licence path (F43), MoA enable proof (F44), TPS wiring (F45), graphify degenerate-graph self-heal (F46) | **DONE** |
+| B12 | Benchmarks: per-plugin latency + the specific before/after numbers for every F38–F46 fix | **DONE** |
+| B13 | Doc reconciliation + commit + push | **DONE** |
+
+## B10 evidence — core fixes ported onto the NEW upstream
+
+Upstream refactored the completion path between Oct and Nov: `on_processing_complete` is no longer
+overridden in `webhook.py`; deliveries go through durable admission (`admit_producer` →
+`_finalize_delivery` → `webhook_ingress.finalize_webhook`). The old patch therefore could not apply,
+and blindly re-applying it would have reverted that refactor. Ported instead:
+
+| Contract element | Where it now lives | Proof |
+|---|---|---|
+| Outcome POST at true run end | `WebhookAdapter.on_processing_complete` override → `super()` still runs the base reaction logic | `claude-code/test_raw_ops_contract.py` → 14/14 |
+| `response_len` discriminator | `send()` records `last_response` on the delivery dict (TTL-pruned with it) | body assertion: 512 |
+| V2 signature | hex HMAC-SHA256 of `"<ts>.<body>"` + `X-Webhook-Timestamp` | `hmac.compare_digest` PASS |
+| Retry/backoff | 4 attempts, 3s/5s/7s (covers a bot restart window) | measured 3 attempts in 8.0 s against a 500-then-200 receiver |
+| Steer routing | `X-Hermes-Steer-Delivery` → 409 when the delivery is done, 200 "steered" when live | both paths PASS; session key derived via `_WebhookDeliveryIdentity.from_parts` (never hardcoded — the id is now a hashed `webhook:v2:<b64>` and its format has changed before) |
+| No route → silence | `outcome_webhook` unset sends nothing | PASS (0 requests) |
+
+Human-decision timeout: `approvals.timeout` now governs every interactive wait through one
+`human_confirm_timeout()` (`<= 0` = unlimited, positive clamped to `MAX_SAFE_TIMEOUT_S`), consumed by
+the CLI modal (was a hardcoded 120 s) and slash-confirm (was a hardcoded 300 s). Measured:
+86400→86400, 300→300, 0→0, −5→0, 999999999→31536000; slash-confirm 86400.0 / unlimited→`inf`.
+
+## B12 benchmark table (measured, this machine, 2026-11-28)
+
+| Surface | Before this pass | After | Measured |
+|---|---|---|---|
+| `searxng_query` | `engines_used []`, `number_of_results 0` on every call | 6 engines, 133 results | **1,587 ms** (median of 3) |
+| `vault_search` | dead — `ready:false`, no vault | returns real hits | **271 ms** (median of 3) |
+| `cgc_analyze(module_deps)` | `codegraphcontext not installed` on every call | real dependency graph | **91 ms** (median of 2) |
+| `semble_search` | no index | 44 files / 2,244 chunks indexed | **288 ms** (median of 2) |
+| `dsh_run` | env refusal, then `QUOTA: Insufficient Balance` | `PLUGIN-OK`, exit 0 | **4.37 s** |
+| `cloakbrowser_*` | hard licence failure, 0/6 tools | launch→navigate→html→screenshot→status→close | **all 6 OK**; screenshot 121,040 B |
+| `graphify_query` | 1 irrelevant node per query (368 nodes / 0 edges) | 9 nodes + 6 edges per query | **2,178 nodes / 4,450 edges / 111 communities** |
+| raw-ops contract | outcome POST absent upstream | outcome + steer + retry + signature | **14/14 checks** |
+
+Harness: `claude-code/test_raw_ops_contract.py` (new, durable) and `claude-code/bench_plugins.py`
+(new, prints the table above). Both are re-runnable and exit non-zero on regression.
+
+> Note: the exhaustive coverage harness ran BEFORE the CloakBrowser fix (157 exposed / 103 exercised
+> / 92 OK / 6 backend-absent / 4 guarded / **1 FAIL** — that FAIL was `cloakbrowser_launch`, i.e. this
+> pass's F43). Re-run AFTER the fixes:
+>
+> **exposed 157 · exercised 103 · OK 96 · backend-absent 3 · guarded 4 · FAIL 0**
+>
+> That is better than the 2026-10-15 baseline (95 OK / 4 backend-absent / 0 FAIL): CloakBrowser's
+> tools now execute (licence-free CDP fallback) and dsh's session tools are reachable, so two
+> previously "backend-absent" surfaces became real passes. The 3 remaining backend-absent entries are
+> honest environment facts, not defects: two dsh session-inspection tools need a session whose store
+> this host does not have yet, and `orchestra_sync` needs a GitHub token.
+
+## Guardrails for this pass
+
+- Do not modify Hermes core without first proving the defect is still live in the installed tree
+  (two of the four patches turned out to be adopted upstream — blind patch re-application would
+  have reverted upstream hardening; this is exactly the failure the vendored whole-file
+  `webhook.py` caused before).
+- Every claim in this section carries a measured number or a file:line citation.
+- Nothing is removed: plugin features, findings history and prior evidence stay in place.
+
