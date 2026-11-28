@@ -336,7 +336,7 @@ against the RUNNING core (`v0.23.4`, install HEAD `8fc0374447`), not against mem
 | F39 | S1 | **`hermes-codegraph-context`: every tool failed `codegraphcontext not installed`.** Its own auto-install shells `sys.executable -m pip`, and the PM venv ships no pip, so the fallback silently no-op'd. | **FIXED** — installed via `uv pip install --python <pm-venv>/bin/python codegraphcontext`; `cgc_analyze` now returns a real module-dependency graph. |
 | F40 | S1 | **`hermes-dsh` could not run at all.** Two stacked causes: dsh refuses a `.env` that sets `DEEPSEEK_BASE_URL` ("only the launching environment may set it"), and the DeepSeek account behind that URL has no balance (`QUOTA: Insufficient Balance`). | **FIXED** — `DSH_BASE_URL/DSH_API_KEY` now point at the local omniRoute gateway and the run uses a neutral cwd so dsh never ingests `~/.hermes/.env`. Proven: `PLUGIN-OK`, exit 0, 4.37 s. |
 | F41 | S1 | **`hermes-vault` was enabled but had no vault**: `HERMES_VAULT_DIR=/home/lot399/vault` did not exist, so all 6 tools were dead (`ready:false`). | **FIXED** — provisioned the documented vault layout + `vault-manifest.json`, indexed. `vault_search` returns hits. BM25 mode by design (no embedding model downloaded — owner rule). |
-| F42 | S1 | **The fork-local core-fix layer is broken by the core change.** All 4 remaining patches now fail `git apply` (upstream moved). Verified against the installed tree: two are **already adopted upstream** (`toolset_validation.py` uses `get_plugin_toolset_keys_nowait`; `get_plugin_toolset_keys_nowait` = the non-blocking reader), so self-heal emits *phantom* ERRORs for them — the F27 defect class recurring. Two are **genuinely absent**: the raw-ops outcome/steer webhook contract (`outcome_webhook` appears 0× upstream) and the human-decision timeout unification (`human_confirm_timeout` does not exist; `_get_approval_timeout` has no `<=0 = unlimited` semantics). | **FIXED** — see B10 evidence. Self-heal now recognises the current upstream forms (no phantom errors), and both real fixes were **ported onto the current upstream** (not blind-applied): upstream refactored the completion path to durable admission + `_finalize_delivery`, so the outcome hook was re-anchored on the still-dispatched `on_processing_complete` base hook. `survive.sh --check` → **“RESULT: stack is complete and protected.”** |
+| F42 | S1 | **The fork-local core-fix layer is broken by the core change.** All 4 remaining patches now fail `git apply` (upstream moved). Two of them looked "adopted upstream" at first glance, but that was WRONG for one: upstream moved plugin-toolset **validity** to `hermes_cli/toolset_validation.py` resolving through `get_plugin_toolset_keys_nowait` — the *non-blocking* reader — which is precisely the defect (its own regression tests failed: false `unknown toolset 'graphify'` / `'semble'` warnings while discovery runs). The other two were genuinely absent: the raw-ops outcome/steer webhook contract (`outcome_webhook` appears 0× upstream) and the human-decision timeout unification. | **FIXED** — ported onto the current upstream rather than blind-applied (upstream refactored the completion path to durable admission + `_finalize_delivery`, so the old patch would have reverted that refactor). `survive.sh --check` → **“RESULT: stack is complete and protected.”**; upstream's own regression tests → **14/14 passed** (they were failing before). |
 | F43 | S1 | **`hermes-cloakbrowser` could not launch**: `CloakBrowserLicenseError — No CloakBrowser license key`. Not a code defect; the npm package is licence-gated upstream. | **FIXED (no licence needed)** — added a licence-free **CDP fallback**: when CloakBrowser refuses to start for licence reasons, the plugin drives a real local Chromium over the same CDP protocol, so all six tools work; `health()` now reports `engine="chromium-cdp-fallback"` + `stealth=false` instead of pretending. A licence still wins when present (`CLOAKBROWSER_LICENSE_KEY` / `cloakbrowser login`). Proven end-to-end: launch → navigate (example.com, title "Example Domain") → html (3,794 chars, marker present) → screenshot (121,040-byte PNG) → status → close. |
 | F44 | S2 | `hermes-moa-trigger` loads but its triggers are DISABLED by default (`plugins.moa_trigger.enabled` unset) — `planning_trigger` refuses with instructions. Deliberate plugin design, not a defect. | **VERIFIED** — enable path proven non-destructively: `_write_global_enabled(True)` → config reads `True` → `_plugin_enabled()` True, then restored to the shipped default `False` (config re-verified). Left OFF deliberately: it fires on every todo-plan write and would compete with this session's LLM budget. Toggle: `/moa-enable --global`. |
 | F45 | S3 | `hermes-tps` registers no tools by design; its status-bar rendering can only be proven in a live TUI. Patch targets (`_get_status_bar_snapshot`, `_build_status_bar_text`, `_get_tui_terminal_width`) were verified present on the new `HermesCLI` by attribute probe. | **WIRING VERIFIED / render needs a TUI** — all three monkey-patch targets exist on `HermesCLI` under the new core; the hooks it counts from (`post_api_request`, `post_tool_call`) exist in 29/46 source files respectively. Not a defect. |
@@ -371,7 +371,30 @@ and blindly re-applying it would have reverted that refactor. Ported instead:
 Human-decision timeout: `approvals.timeout` now governs every interactive wait through one
 `human_confirm_timeout()` (`<= 0` = unlimited, positive clamped to `MAX_SAFE_TIMEOUT_S`), consumed by
 the CLI modal (was a hardcoded 120 s) and slash-confirm (was a hardcoded 300 s). Measured:
-86400→86400, 300→300, 0→0, −5→0, 999999999→31536000; slash-confirm 86400.0 / unlimited→`inf`.
+86400→86400, 300→300, 0→0, −5→−5 (verbatim), 999999999→31536000; slash-confirm 86400.0 /
+unlimited→`inf` / unreadable→300.0; CLI modal 86400→86400.0 / unreadable→120.0.
+
+**Self-correction (recorded deliberately).** My first read of this pass concluded that the toolset
+fix was "adopted upstream, nothing to do". That was wrong, and the repo's own untracked regression
+tests proved it: upstream validates saved toolset names through
+`get_plugin_toolset_keys_nowait()` — the *non-blocking* reader — so while background discovery is
+still importing plugins (CLI startup; `hermes update`'s config migration) every toolset owned by a
+plugin whose `register()` JIT-installs a dependency is judged UNKNOWN. Measured warnings:
+`unknown toolset 'graphify'`, `unknown toolset 'semble'`. The fix is therefore still required in a
+new shape:
+
+- `hermes_cli/plugins.get_plugin_toolset_keys()` — authoritative reader that joins in-flight
+  discovery (bounded) and falls back to the nowait answer when discovery yields nothing, so a
+  config-only host never has its persisted set wiped.
+- `toolset_validation.saved_toolset_resolver()` judges validity through that reader; a genuine typo
+  still warns.
+- Result: `tests/hermes_cli/test_toolset_validation_plugin_keys.py` +
+  `tests/tools/test_human_decision_timeout.py` → **14 passed** (both were untracked and failing
+  before this change; they are now committed as the regression gate).
+
+Vendored patches were regenerated from the final code so a future `hermes update` can re-apply:
+`raw-ops-outcome-steer.patch` (183 lines), `human-decision-timeout.patch` (113),
+`plugin-toolset-validity-blocking-reader.patch` (59).
 
 ## B12 benchmark table (measured, this machine, 2026-11-28)
 
