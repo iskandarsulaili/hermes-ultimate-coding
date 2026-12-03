@@ -38,6 +38,7 @@ _TOOLSET_PREFIXES: Dict[str, str] = {
     "dsh_": "dsh",
     "anchored_": "anchored",
     "rea_": "rea",
+    "taste_": "taste",
     # The same capability provider also reaches a session through two other name shapes now:
     # the raw REA MCP server's own tools (`mcp__rea__<tool>`, 209 of them) and the pack's MCP
     # mirror (`mcp__hermes__rea_*`). Counted under one bucket so the REA indicator reflects
@@ -63,6 +64,7 @@ _TOOLSET_EMOJI: Dict[str, str] = {
     "dsh": "🌊",
     "anchored": "⚓",
     "rea": "🧩",
+    "taste": "🎨",
 }
 
 _TOOLSET_LABEL: Dict[str, str] = {
@@ -82,6 +84,7 @@ _TOOLSET_LABEL: Dict[str, str] = {
     "dsh": "DSH",
     "anchored": "Anchor",
     "rea": "REA",
+    "taste": "Taste",
 }
 
 

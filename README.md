@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Effect-ts functional architecture • LSP code intelligence • Semble semantic code search • Graphify knowledge graph • t/s status bar • Plugin usage indicators • MoA planning trigger • Four-layer agent memory • DeepSeek Harness integration • Anchored Standard tool trajectory • Claude Code support via MCP • Cross-memory between Claude Code and Hermes • 18 plugins, 157 tools • Stdlib-only core
+  Effect-ts functional architecture • LSP code intelligence • Semble semantic code search • Graphify knowledge graph • t/s status bar • Plugin usage indicators • MoA planning trigger • Four-layer agent memory • DeepSeek Harness integration • Anchored Standard tool trajectory • Claude Code support via MCP • Cross-memory between Claude Code and Hermes • Design taste for web pages (tasteskill) • 19 plugins, 169 tools • Stdlib-only core
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ---
 
-**hermes-ultimate-coding** is the ultimate vibe coding stack for [Hermes AI agent](https://hermes-agent.nousresearch.com). Eighteen plugins, 157 tools. Everything you need to turn Hermes into a self-correcting, codebase-aware AI coding agent — and, via the [MCP bridge](#-claude-code-support--the-mcp-bridge), the same 157 tools inside Claude Code:
+**hermes-ultimate-coding** is the ultimate vibe coding stack for [Hermes AI agent](https://hermes-agent.nousresearch.com). Nineteen plugins, 169 tools. Everything you need to turn Hermes into a self-correcting, codebase-aware AI coding agent — and, via the [MCP bridge](#-claude-code-support--the-mcp-bridge), the same 169 tools inside Claude Code:
 
 **1. Effect-ts functional architecture** — Typed errors, DI container with cycle detection, structured concurrency via Scope + Fiber. Every operation is composable, typed, and error-tracked. No silent failures.
 
@@ -48,6 +48,8 @@
 **7. Four-layer agent memory** — hermes-memory-tdai wraps the TencentDB Agent Memory gateway (L0 conversation store → L1 atomic memories → L2 scenario blocks → L3 core persona). L0 capture/search works with zero LLM; L1-L3 semantic extraction uses your gateway LLM. The gateway auto-clones, auto-installs (npm), and auto-starts on first use.
 
 **8. Cross-memory between Claude Code and Hermes** — hermes-cross-memory bi-directionally syncs the file-based memory of both agents: Hermes `~/.hermes/memories/MEMORY.md`+`USER.md` ↔ Claude Code `~/.claude/projects/<cwd>/memory/`. One implementation serves both agents (bridged to Claude Code via MCP). Search across both stores, list/read/write Claude facts, append Hermes entries, sync idempotently (content-deduped, no circular re-import), and forget a single named entry. Strictly stdlib; atomic writes; never destructively modifies a store without an explicit per-entry `forget`.
+
+**9. Design taste for real web pages** — hermes-taste vendors [tasteskill](https://github.com/leonxlnx/taste-skill) (MIT, `design-taste-frontend` 2.5.1) and turns its 10 Node scripts into the `taste_*` toolset: deal a palette + type pairing, pick real photographs and real brand icons, deal shader effects and scroll moments, then hold the page to the skill's rules with a real-browser consistency checker, a copy-tell linter, a performance check and a finish gate that refuses to let a build end on a fixable FAIL. 36 MB of assets (413 vetted photographs, ~1,500 brand logos, effects, scenes, UI fragments) ship inside the plugin, so it works offline and survives `hermes update`.
 
 The LSP and Effect Engine plugins are **pure Python, zero external dependencies** (stdlib only). Semble and Graphify require optional pip packages (`pip install semble`, `pip install graphifyy`). All plugins install in seconds, **auto-setup their own dependencies on first use** (pip/npm installs, git clones, gateway startup — non-interactive), and survive Hermes updates because they live in `~/.hermes/plugins/`, not in Hermes's core. All timeouts, limits, and cache sizes are configurable via environment variables — no hardcoded settings.
 
@@ -186,7 +188,7 @@ See which plugin toolsets are being used live in the Hermes TUI status bar, disp
 | **Auto-.gitignore on graph build** | ✓ — appends `graphify-out/` to repo's `.gitignore` | ✗ — no graph at all |
 | **JIT auto-build** | ✓ — graphify builds on first use if missing | ✗ — no graph at all |
 | **Four-layer agent memory** | ✓ — L0-L3 via TencentDB gateway | ✗ |
-| **Auto-setup on fresh machines** | ✓ — all 18 plugins self-bootstrap deps | ✗ |
+| **Auto-setup on fresh machines** | ✓ — all 19 plugins self-bootstrap deps | ✗ |
 
 ## ⚡ Quick Start
 
@@ -200,7 +202,7 @@ See which plugin toolsets are being used live in the Hermes TUI status bar, disp
 ```bash
 git clone https://github.com/iskandarsulaili/hermes-ultimate-coding.git /tmp/hermes-ultimate-coding
 
-# Install all 18 plugins
+# Install all 19 plugins
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-lsp ~/.hermes/plugins/hermes-lsp
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-effect-engine ~/.hermes/plugins/hermes-effect-engine
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-semble ~/.hermes/plugins/hermes-semble
@@ -581,6 +583,48 @@ needs a real logic-analyzer capture; `dart_aot` needs a Flutter APK; calls made 
 `mcp__rea__*` surface are not retained in the local evidence store (the plugin path is what keeps
 records). Full findings register (F1–F57) and batch record: `docs/REA_PLUGIN_CHECKLIST.md`.
 
+## 🎨 Design Taste — hermes-taste
+
+[tasteskill](https://github.com/leonxlnx/taste-skill) (MIT) is an agent skill for building company
+sites at the level of figma.com and x.ai instead of assembling a generic landing page. It is also
+**10 Node scripts plus a 36 MB asset library**, which is not something a prompt file can run. This
+plugin vendors the whole skill (verbatim, `skill/UPSTREAM.json` records the commit and the tree
+hash) and exposes it as native tools, with one supervised runner that resolves Node, resolves
+Chrome and reports the script's real exit code.
+
+```bash
+hermes plugins enable hermes-taste      # then: /taste status
+```
+
+| Tool | What it does |
+|------|-------------|
+| `taste_status` | Node 22+? Which Chrome, and did this host need a `--no-sandbox` wrapper? Skill version + upstream commit, and whether a build is armed in the project. |
+| `taste_guide` | Read SKILL.md or any of the 22 references (`layout-v4`, `copy`, `sections`, `photos`, `moments`, `perf`, `gate`, …) — the rules the build is judged by. |
+| `taste_start` | Deal three palettes + three type pairings for a page kind/trade, then print the Google Fonts link, stylesheet links and `:root` block for the pair you take. |
+| `taste_gate` | Arm a build, run the checks, read its state, or close it with the user's words. Exit 1 = the page may not be called finished. |
+| `taste_check` | The real-browser reviewer: layout, containment, text, nav, hover, motion, images, forms, a11y — FAIL/WARN per screen at 1440/1024/820/768/390. |
+| `taste_copy` | Copy linter: chatbot residue, leftover placeholders, the old slop words, stock phrases, a device used as a tic. |
+| `taste_perf` | Bytes by type, requests, fonts, images, WebGL contexts, long tasks, FCP/LCP, layout shift against the budget in `references/perf.md`. |
+| `taste_effects` | List / deal / index / gallery the shader and pattern effect kit (tech, gaming and software pages only). |
+| `taste_moments` | List / deal / audit the scroll and entrance moments, respecting the 4-live-WebGL budget. |
+| `taste_photos` | 413 vetted photographs by trade, plus a live Wikimedia search for stand-ins, fetch into the site, and the one footer credit line. |
+| `taste_icons` | Real brand / file-type / UI icons (Gil Barbara CC0, Simple Icons CC0, vscode-icons MIT, Lucide ISC) written into the site as SVGs with credits. |
+| `taste_shoot` | Full-page screenshot plus one tile per section at desktop and phone width, so the page can be looked at instead of inferred. |
+
+**Two host preconditions, both real.** Node 22+ (the scripts need global `WebSocket`/`fetch`), and
+a Chrome/Chromium/Edge binary. On Ubuntu 23.10+ AppArmor blocks Chrome's unprivileged
+user-namespace sandbox, so the scripts — which pass no `--no-sandbox` and cannot be told to — abort
+with `No usable sandbox!`. The plugin probes Chrome **with the same argv the scripts use** and, when
+it hits that, points `CHROME_PATH` at a generated wrapper that adds the flag (state dir only, never
+the plugin dir). That probe exists because a `--dump-dom` probe passes on such a host and then every
+browser tool fails: `taste_status` reports the mode it settled on.
+
+**Honest limits.** The checks are a strong proxy, not a designer: `taste_check` catches the faults a
+reviewer marks by eye, `taste_copy` catches copy tells, and the gate blocks only on fixable FAILs —
+it cannot tell you the brief was wrong. Photographs are licensed stand-ins unless the client supplies
+their own. Effects and scenes are refused on place, product and service pages, because the skill's house rule
+keeps shader work for technical trades — that is a refusal by design, not a missing feature.
+
 ## 🎯 The Vibe Coding Stack
 
 ```
@@ -620,7 +664,7 @@ records). Full findings register (F1–F57) and batch record: `docs/REA_PLUGIN_C
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### The Full Plugin Inventory (18 plugins, 157 tools)
+### The Full Plugin Inventory (19 plugins, 169 tools)
 
 | Plugin | Purpose |
 |--------|---------|
@@ -641,6 +685,7 @@ records). Full findings register (F1–F57) and batch record: `docs/REA_PLUGIN_C
 | hermes-dsh | DeepSeek Harness integration — drive the dsh headless agent + introspect its durable session store |
 | hermes-anchored | Anchored Standard — narrow the first request to a minimal tool catalog, restore the full catalog after |
 | hermes-cross-memory | Cross-memory between Claude Code and Hermes — bi-directional sync/search/list/read/write/forget of both agents' file-based memory |
+| hermes-taste | Design taste — vendored tasteskill 2.5.1: deal palettes/type, real photographs + brand icons, effects + moments, browser checker, copy linter, perf budget, finish gate |
 
 ### The Self-Correcting Loop
 
@@ -724,6 +769,13 @@ This eliminates the most common failure mode of AI coding agents: **silently shi
 │   ├── plugin.yaml           # Hermes plugin manifest
 │   └── __init__.py           # bi-directional sync + search of Hermes MEMORY/USER <-> Claude fact files
 │                              # Thread-safe, atomic writes, no deps
+│
+├── hermes-taste/             # Design taste — vendored tasteskill 2.5.1 (Node 22+ + Chrome)
+│   ├── plugin.yaml           # Hermes plugin manifest (declares the 12 tools)
+│   ├── __init__.py           # node/chrome resolution + 12 script wrappers, no deps
+│   ├── UPSTREAM.json         # upstream repo, commit, licence, tree hash
+│   └── skill/                # verbatim upstream skill: SKILL.md + 22 references
+│                              # + 10 scripts + 36 MB assets (photos, icons, effects)
 │
 └── _shared/                  # Shared dependency management
     └── deps.py               # JIT dep installer — auto-installs deps on first use (ask=False)
@@ -825,6 +877,17 @@ HERMES_CROSS_MEMORY_CLAUDE_DIR=~/.claude/projects   # Claude Code project memory
 HERMES_CROSS_MEMORY_GLOBAL_CLAUDE=~/.claude/CLAUDE.md  # Global CLAUDE.md (searched, optional)
 HERMES_CROSS_MEMORY_CWD=$PWD                        # cwd used to derive Claude project dir
 HERMES_CROSS_MEMORY_SEARCH_LIMIT=20                 # default cross-store search limit
+
+# ── Taste (design) ────────────────────────────────────────
+HERMES_TASTE_NODE=""                    # node binary (auto: PATH, then ~/.hermes/tools/node-*)
+HERMES_TASTE_CHROME=""                  # browser binary (auto: CHROME_PATH, then Playwright/Puppeteer caches)
+HERMES_TASTE_STATE_DIR=~/.cache/hermes-taste  # Chrome wrapper, probe cache, script temp (never in the plugin dir)
+HERMES_TASTE_PROJECT_DIR=$PWD           # default project for .taste-skill/ markers, history, crops
+HERMES_TASTE_TIMEOUT=240                # seconds for a plain script run
+HERMES_TASTE_TIMEOUT_BROWSER=900        # seconds for gate / checker / perf / shoot
+HERMES_TASTE_MAX_TIMEOUT=1800           # hard ceiling for any run
+HERMES_TASTE_OUTPUT_CHARS=12000         # output kept per call (head + tail; verdicts live at the tail)
+HERMES_TASTE_GUIDE_CHARS=40000          # SKILL.md / reference text returned by taste_guide
 ```
 
 ## 🛠️ Operations — durability, verification & known limits
@@ -862,6 +925,8 @@ python3 tools/searxng_engine_tune.py --probe                     # per-engine li
 python3 claude-code/test_lsp.py                                  # LSP suite
 python3 claude-code/test_bridge.py                               # MCP bridge suite (34 checks)
 python3 tools/plugin_usage.py                                    # activity tracking
+hermes plugins validate plugins/hermes-taste                     # manifest + declared-tool gate
+python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (20 checks, real Chrome)
 ```
 
 ### Known limits (deliberate, not defects)
@@ -919,7 +984,7 @@ python3 tools/plugin_usage.py                                    # activity trac
 | **t/s status bar** | ✓ (Hermes TUI) | ✗ | ✗ |
 | **Four-layer agent memory** | ✓ (TencentDB gateway) | ✗ | ✗ |
 | **Cross-memory (Claude <-> Hermes)** | ✓ (hermes-cross-memory) | ✗ | ✓ (own memory only) |
-| **Auto-setup on fresh machines** | ✓ (all 18 plugins self-bootstrap) | ✗ | ✗ |
+| **Auto-setup on fresh machines** | ✓ (all 19 plugins self-bootstrap) | ✗ | ✗ |
 
 ## 📄 License
 

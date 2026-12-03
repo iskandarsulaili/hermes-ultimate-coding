@@ -17,13 +17,14 @@ from typing import Dict, Optional, Set
 # Keep this in step with plugins/hermes-tps/_TOOLSET_PREFIXES, which tracks the
 # SAME set of toolsets for the status bar. The two lists had drifted (8 here vs 15
 # there), so counts for half the pack were silently never collected. The full pack
-# is 17 toolsets; google_meet has no tools and moa-trigger exposes only
+# is 19 toolsets; google_meet has no tools and moa-trigger exposes only
 # planning_trigger, which the tps prefix map already attributes.
 OUR_PLUGIN_TOOLSETS: Set[str] = {
     "effect", "graphify", "lsp", "semble",
     "searxng", "cloakbrowser", "orchestra", "cross-memory",
     "codegraph", "codegraph-context", "vault", "agents",
     "memory-tdai", "dsh", "anchored", "moa-trigger",
+    "rea", "taste",
 }
 
 PLUGIN_TOOLSET_EMOJI: Dict[str, str] = {
@@ -43,6 +44,8 @@ PLUGIN_TOOLSET_EMOJI: Dict[str, str] = {
     "dsh": "\U0001f680",           # 🚀
     "anchored": "\u2693",         # ⚓
     "moa-trigger": "\U0001f9ed",   # 🧭
+    "rea": "\U0001f9f0",           # 🧰
+    "taste": "\U0001f3a8",         # 🎨
 }
 PLUGIN_TOOLSET_LABEL: Dict[str, str] = {
     "effect": "Effect",
@@ -61,6 +64,8 @@ PLUGIN_TOOLSET_LABEL: Dict[str, str] = {
     "dsh": "DSH",
     "anchored": "Anchor",
     "moa-trigger": "MoA",
+    "rea": "REA",
+    "taste": "Taste",
 }
 
 _plugin_call_counts: Dict[str, int] = defaultdict(int)

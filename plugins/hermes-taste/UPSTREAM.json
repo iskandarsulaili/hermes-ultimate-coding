@@ -1,0 +1,18 @@
+{
+  "repo": "https://github.com/leonxlnx/taste-skill",
+  "skill_path_in_repo": "skills/taste-skill",
+  "skill_name": "design-taste-frontend",
+  "version": "tasteskill 2.5.1",
+  "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+  "commit_date": "2026-11-27T00:58:09+01:00",
+  "commit_subject": "Merge pull request #227 from Leonxlnx/cursor/brandpush-sponsor-readme-ab27",
+  "license": "MIT",
+  "vendored_at": "2026-12-03",
+  "vendored_into": "plugins/hermes-taste/skill",
+  "provenance_lives_at": "plugins/hermes-taste/UPSTREAM.json (kept OUT of skill/ so that folder stays byte-identical to upstream)",
+  "files": 1631,
+  "bytes": 36601022,
+  "tree_sha256": "c799dbf83f3232ce906e9516509c565c7b0d8342edf5832f9c5224c044348b4c",
+  "unmodified": true,
+  "notes": "Verbatim copy of the upstream skill directory (SKILL.md, references/, scripts/, library/, assets/). Nothing was edited; the plugin reaches it through plugins/hermes-taste/__init__.py, which wraps the 10 scripts as the taste_* tools. To re-vendor, copy the directory again and update commit/files/bytes/tree_sha256 here."
+}

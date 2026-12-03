@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "hermes-ultimate-coding",
-  "description": "Hermes plugin suite for Claude Code — semantic code search, LSP intelligence, knowledge graphs, and multi-agent orchestration",
+  "description": "Hermes plugin suite for Claude Code \u2014 semantic code search, LSP intelligence, knowledge graphs, and multi-agent orchestration",
   "owner": {
     "name": "Iskandar Sulaili",
     "url": "https://github.com/iskandarsulaili"
@@ -10,7 +10,7 @@
     {
       "name": "hermes-ultimate-coding",
       "source": "./",
-      "description": "Exposes the live Hermes plugin registry to Claude Code over MCP — 108 tools across 17 toolsets (incl. cross-memory), bridged from the real plugin implementations rather than reimplemented.",
+      "description": "Exposes the live Hermes plugin registry to Claude Code over MCP \u2014 169 tools across 18 toolsets (incl. cross-memory and taste), bridged from the real plugin implementations rather than reimplemented.",
       "category": "development",
       "version": "1.0.0"
     }

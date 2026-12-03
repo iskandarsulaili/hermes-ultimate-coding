@@ -276,6 +276,44 @@ else
     warn "  rea-bootstrap.sh not found — REA engines stay uninstalled and the MCP entry unset"
 fi
 
+# ── Step 7c: Design taste (hermes-taste) readiness ─────────────────
+# A plugin directory cannot carry the two things the taste tools need at
+# runtime: a Node 22+ binary (the vendored scripts use global WebSocket/fetch)
+# and a Chrome/Chromium/Edge binary (the checker, gate, perf and shoot all drive
+# one). Neither is pip/npm-installable by the plugin, so report them here — a
+# fresh machine should learn now, not at the first build. Non-fatal: everything
+# else in the pack works without them.
+info "Checking design-taste prerequisites (Node 22+ and a Chrome/Chromium binary)..."
+"$PYTHON" - "$PLUGIN_DIR/hermes-taste" <<'PYEOF'
+import importlib.util, sys
+from pathlib import Path
+
+plugin = Path(sys.argv[1])
+init = plugin / "__init__.py"
+if not init.is_file():
+    print("  - hermes-taste not installed; skipping")
+    raise SystemExit(0)
+try:
+    spec = importlib.util.spec_from_file_location("hermes_taste_preflight", init)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+except Exception as exc:  # never fail the install over this
+    print(f"  ! could not probe hermes-taste: {exc}")
+    raise SystemExit(0)
+
+node = mod._node_info()
+if node.get("ok"):
+    print(f"  OK      node {node['version']} ({node['path']})")
+else:
+    print(f"  MISSING {node.get('error', 'node 22+ not found')}")
+chrome = mod._chrome_info()
+if chrome.get("ok"):
+    print(f"  OK      chrome {chrome['mode']} ({chrome['chrome_path']})")
+else:
+    print(f"  MISSING {chrome.get('detail', 'no Chrome/Chromium found')}")
+PYEOF
+
+
 # ── Step 8: Full-stack survival (core fixes + plugin sync + services) ──
 # This is the single entry point that makes the whole stack survive a reboot,
 # `hermes update`, and a fresh machine: it syncs plugin files repo->install,

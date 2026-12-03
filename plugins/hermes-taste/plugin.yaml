@@ -1,0 +1,27 @@
+name: hermes-taste
+version: "1.0.0"
+description: "Design taste for building websites — vendored tasteskill 2.5.1 (design-taste-frontend) as native tools. Deals palettes and type, picks real photographs / real brand icons / shader effects / scroll moments, and enforces the rules with a real-browser consistency checker, a copy-tell linter, a perf check and a finish gate. Toolset: taste_*. Ported from github.com/leonxlnx/taste-skill (MIT)."
+author: "Nous Research"
+license: "MIT"
+type: "plugin"
+entry: "__init__.py"
+
+# Declared capability surface. The capability probe in `hermes plugins validate`
+# diffs these against what register() actually registers, so a tool that is
+# added to __init__.py and forgotten here fails validation instead of shipping
+# invisible.
+provides_tools:
+  - taste_status
+  - taste_guide
+  - taste_start
+  - taste_gate
+  - taste_check
+  - taste_copy
+  - taste_perf
+  - taste_effects
+  - taste_moments
+  - taste_photos
+  - taste_icons
+  - taste_shoot
+provides_hooks: []
+provides_middleware: []
