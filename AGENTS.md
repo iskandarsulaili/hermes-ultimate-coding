@@ -1,5 +1,5 @@
 <!-- PLUGIN-INVENTORY-START -->
-You have 18 plugins with 157 tools available. Use them actively in every task.
+You have 19 plugins with 169 tools available. Use them actively in every task.
 
 - **hermes-agents** (7 tools): Multi-agent orchestration for Hermes — 20+ specialized agent personas (architect, planner, executor, code-reviewer, test-engineer, security-reviewer, etc.). Ported from oh-my-claudecode.
 - **hermes-anchored** (2 tools): Anchored Standard — narrow the first model request to a minimal tool catalog (terminal, patch, dev_tool_search) to anchor the reasoning trajectory, then restore the full tool catalog from the second request on. Tool discovery via dev_tool_search. Enabled by default (HERMES_ANCHORED_ENABLED=0 to opt out). Ported from dsh-anchored-standard.
@@ -17,6 +17,7 @@ You have 18 plugins with 157 tools available. Use them actively in every task.
 - **hermes-rea** (54 tools): Reverse engineering for Hermes — REA (Reverse Engineer Anything): native/APK/ADB/JS-Electron artifact analysis with evidence envelopes. Wraps the rea-agents CLI + MCP server.
 - **hermes-searxng** (4 tools): Metasearch engine — query 170+ search providers through a single native plugin. No Docker. Privacy-first.
 - **hermes-semble** (5 tools): Code search for Hermes — hybrid BM25 + semantic search via Semble. Auto-indexes on session start, auto-reindex on file changes. Uses ~98% fewer tokens than grep+read.
+- **hermes-taste** (12 tools): Design taste for building websites — vendored tasteskill 2.5.1 (design-taste-frontend) as native tools. Deals palettes and type, picks real photographs / real brand icons / shader effects / scroll moments, and enforces the rules with a real-browser consistency checker, a copy-tell linter, a perf check and a finish gate. Toolset: taste_*. Ported from github.com/leonxlnx/taste-skill (MIT).
 - **hermes-tps** (0 tools): Tokens-per-second + plugin call counts in the Hermes TUI status bar. Self-contained — survives Hermes updates.
 - **hermes-vault** (6 tools): Persistent memory vault for Hermes — semantic search, structured notes, session lifecycle. Wraps QMD for Obsidian vault search.
 <!-- PLUGIN-INVENTORY-END -->
