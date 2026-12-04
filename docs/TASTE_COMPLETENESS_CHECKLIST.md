@@ -158,6 +158,80 @@ Final suite: `29 passed, 0 skipped, 0 failed` (fast mode `26 passed, 3 skipped`)
 
 ---
 
+## 2b. Sweep 2 — state safety, concurrency, paths, licensing (new ground)
+
+Everything below was found by touching surfaces the first pass never exercised (publishing commands,
+parallel runs, odd paths, the wrapper on another OS, the licence obligation), not by re-reading code.
+
+### C9 — Vendored-tree safety `[x]`
+- [x] **F11**: `effects index|gallery|publish` and `moments index|gallery` write *inside the skill
+      folder*. A gallery run modified three tracked files and left the "vendored skill intact" test
+      failing — and on a read-only install the action simply breaks. They now run against a writable
+      copy (`<state>/kit`, rebuilt when `UPSTREAM.json` changes); the result reports `kit_root`.
+- [x] test asserts the vendored file list + sizes are unchanged after a gallery run, and that the
+      gallery landed in the work copy.
+
+### C10 — Concurrency `[x]`
+- [x] **F12**: nothing serialized work inside one project. `gate.mjs` writes `.taste-skill/build.json`,
+      `start.mjs` appends to `history.json`, the checker/shoot own crops and tiles — two agent turns
+      clobbered them. A per-project lock (thread lock, `HERMES_TASTE_LOCK_WAIT` default 300 s) now wraps
+      every run; the test fires six concurrent deals and requires valid JSON afterwards.
+- [x] two projects still run in parallel (the lock is per directory, not global).
+
+### C11 — Cross-platform `[x]`
+- [x] **F13**: the `--no-sandbox` wrapper is a `#!/bin/sh` script. Writing one on Windows would turn a
+      working browser into an unusable `CHROME_PATH` (CreateProcess cannot run it). Now POSIX-only;
+      Windows gets the honest "no usable browser" answer instead.
+
+### C12 — Cancellation `[x]`
+- [x] **F14**: a cancelled tool call (`KeyboardInterrupt`) left the Node process and its Chrome running.
+      Now the tree is killed and the interrupt re-raised, so a stop really stops.
+
+### C13 — Paths and limits `[x]`
+- [x] **F15**: never exercised with spaces or non-ASCII in the project path (common for real sites).
+      Test covers `…/taste prøj …/täst dir`.
+- [x] timeouts verified clamped: 1 s → 5 s floor, 99 999 s → 1800 s cap, gate default 900 s, plain 240 s.
+- [x] an unusable `HERMES_TASTE_STATE_DIR` (a file, not a dir) falls back to a writable location and the
+      toolset keeps working; `.state/` in the plugin dir is gitignored so the fallback cannot dirty the repo.
+
+### C14 — Licensing and attribution `[x]`
+- [x] **F16**: the vendored skill shipped without upstream's MIT text — a redistribution gap. Added
+      `licenses/tasteskill-LICENSE` (verbatim) and `THIRD_PARTY_NOTICES.md` (commit, copyright, per-asset
+      licences: CC0 logos, MIT file icons, ISC UI icons, per-photograph credit lines).
+
+### C14b — Writes cannot land in the vendored tree `[x]`
+- [x] **F18**: found while testing the fetch path: a project whose `assets/` is a symlink to the skill
+      (exactly what the test fixture did, and what a hand-assembled site can do) turned
+      `photos fetch --out assets/img` into a write *inside* the vendored library — it created
+      `skill/assets/img/`, breaking the byte-identical invariant without an error. Every handler that
+      takes an output path (`photos out/dir`, `icons out`, `shoot out/tiles`, `check out`,
+      `effects out`, `moments out`) now resolves it and refuses with a fix when it lands inside
+      `skill/` or the plugin folder.
+
+### C14c — Confinement and true cross-process locking `[x]`
+- [x] **F19**: `taste_guide` joined the topic onto the reference path and served whatever resolved —
+      `../../etc/passwd` came back as a "reference". A topic is now a NAME: the resolved path must stay
+      inside the skill, otherwise it is refused (5 traversal forms tested, including an encoded one).
+- [x] **F20**: the project lock was a `threading.Lock`, so it only serialized one Hermes process. Two
+      sessions (or a CLI run beside the gateway) still shared `.taste-skill/` and could clobber the
+      marker/history. It is now a thread lock **plus** an OS file lock (`flock` / `msvcrt.locking`) held
+      on `<project>/.taste-skill/.lock`, released automatically when a process dies. Proven with a child
+      process holding the lock: the run is refused with a clear message, and free again once it exits.
+
+### C15 — Fetch paths never run `[x]`
+- [x] `taste_photos action=fetch` verified end to end (downloads a dealt frame into the site).
+- [x] `taste_icons action=fetch` verified (writes the SVG + `icons-credits.json`), skipped with a reason
+      when the CDN is unreachable.
+
+### Still open / accepted, with the reason
+| item | state |
+|---|---|
+| Two *different* projects running browsers at once | safe by design: each script binds its own free port range and each run has its own Chrome profile |
+| One project, two Hermes processes | now refused/waiting on the OS lock (F20); the message names the wait and the fix |
+| `KeyboardInterrupt` path | covered in code (kill + re-raise) but not reproducible from inside the suite; verified by reading the branch, not by a test |
+| Windows Chrome behaviour | the wrapper is correctly refused there; the rest of the resolver is POSIX-tested only on this box |
+| Vendored scripts do network I/O (`photos search`, `icons fetch`) | by design and reported in the result; no data beyond the query leaves the box |
+
 ## 3. Findings register
 
 | # | Layer | Finding | Severity | State |
@@ -172,3 +246,13 @@ Final suite: `29 passed, 0 skipped, 0 failed` (fast mode `26 passed, 3 skipped`)
 | F8 | ops | killed runs left Chrome profile dirs behind forever | low | **fixed** |
 | F9 | schema | **`refresh` was read by the status handler but never declared in the schema** — with `additionalProperties: false` the request was rejected, so the tool silently ignored it. Found by a LIVE agent call, not by the suite (the suite called the handler directly, bypassing arg validation) | high | **fixed** + new gate: `handler reads == schema declares` (AST walk) |
 | F10 | process | The running Hermes gateway serves plugin modules loaded at plugin-enable time, so a live `-z` session kept using the pre-edit schema after the files changed on disk. A stale-schema live test is a false negative for the code on disk | medium | documented in C8; gateway reloaded before the live proof |
+| F11 | state | `effects index/gallery/publish` + `moments index/gallery` wrote INTO the vendored skill: three tracked files changed, the byte-identical invariant broke, read-only installs failed | **high** | fixed: they run in a writable work copy; test asserts the tree is untouched |
+| F12 | race | no per-project serialization: gate marker, history, crops and tiles could be clobbered by a concurrent run | **high** | fixed: per-project lock, 6-way concurrent test |
+| F13 | portability | the `--no-sandbox` wrapper is a `/bin/sh` script, written even on Windows where it cannot execute | medium | fixed: POSIX-only |
+| F14 | cancellation | `KeyboardInterrupt` mid-run orphaned the Node/Chrome tree | medium | fixed: kill tree + re-raise |
+| F15 | robustness | paths with spaces/non-ASCII untested; timeout clamps unverified | low | fixed: tests added |
+| F16 | legal | vendored MIT skill shipped without the licence text | medium | fixed: `licenses/tasteskill-LICENSE` + `THIRD_PARTY_NOTICES.md` |
+| F17 | observability | publishing commands gave no hint which tree they wrote to | low | fixed: every result carries `kit_root` |
+| F18 | safety | an output path that resolves into the skill (`assets/` symlinked) wrote INTO the vendored library; the fetch "succeeded" and the tree changed | **high** | fixed: `_guard_write_target` on every out/dir parameter, with a test that the write is refused |
+| F19 | security | `taste_guide` served any path the topic resolved to (`../../etc/passwd`) — arbitrary local read through a tool parameter | **high** | fixed: topics confined to the skill; 5 traversal forms refused in the suite |
+| F20 | race | the project lock was per-process only; two Hermes processes could still clobber `.taste-skill/` | **high** | fixed: OS file lock beside the thread lock; proven with a lock-holding child process |

@@ -656,7 +656,8 @@ def case_new_flags_reach_argv() -> str:
         ("taste_start", "start.mjs",
          {"action": "types", "page": "place", "kind": "shop", "no_record": True},
          ["--kind", "shop", "--no-record"]),
-        ("taste_gate", "gate.mjs", {"mode": "hook", "hook": "codex"}, ["--hook", "codex"]),
+        ("taste_gate", "gate.mjs", {"mode": "hook", "hook": "codex", "page": "index.html"},
+         ["--hook", "codex", "index.html"]),
         ("taste_check", "consistency.mjs",
          {"target": "index.html", "narrow": "320", "no_narrow": True, "probe": "1",
           "address_allow": "a|b", "rhythm_widths": "1440", "tiles_tol": 24, "no_rhythm_expand": True},
@@ -838,6 +839,226 @@ def case_handler_schema_agreement() -> str:
     return f"{len(ctx.tools)} tools agree"
 
 
+
+# ── sweep 2: vendored-tree safety, concurrency, paths, clamps, fetches ──────
+def case_kit_writes_never_touch_vendored_tree() -> str:
+    """index/gallery/publish write next to the script. Running them against the
+    vendored tree dirtied a versioned copy (three files) and would fail on a
+    read-only install — they must run in the writable work copy instead."""
+    mod = _module()
+    before = sorted((q.relative_to(mod.SKILL_DIR), q.stat().st_size) for q in mod.SKILL_DIR.rglob("*") if q.is_file())
+    root = project()
+    payload = call("taste_effects", {"action": "gallery", "project_dir": str(root)})
+    require(payload.get("ok") is True, f"gallery failed: {payload.get('output')[:300]}")
+    require(payload.get("kit_root") != str(mod.SKILL_DIR), "gallery ran against the vendored tree")
+    require(str(mod._state_dir()) in str(payload.get("kit_root")), "kit_root is not the state work copy")
+    after = sorted((q.relative_to(mod.SKILL_DIR), q.stat().st_size) for q in mod.SKILL_DIR.rglob("*") if q.is_file())
+    require(before == after, "the vendored skill changed while publishing")
+    require((mod._state_dir() / "kit" / "assets" / "effects" / "gallery.html").is_file(), "work copy has no gallery")
+    return "wrote to the work copy only"
+
+
+def case_project_lock_serializes() -> str:
+    """Two runs in one project clobber .taste-skill/ (history, build marker,
+    crops). Six concurrent deals must all succeed and leave valid JSON."""
+    import threading as _threading
+
+    mod = _module()
+    root = project()
+    results = []
+    errors = []
+
+    def one(i):
+        try:
+            payload = call("taste_start", {"action": "deal", "page": "place", "trade": "bakery",
+                                           "project_dir": str(root)})
+            results.append(payload.get("ok"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+    threads = [_threading.Thread(target=one, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=180)
+    require(not errors, f"concurrent runs raised: {errors[:3]}")
+    require(all(results) and len(results) == 6, f"a concurrent run failed: {results}")
+    history = root / ".taste-skill" / "history.json"
+    require(history.is_file(), "no history written")
+    data = json.loads(history.read_text())   # must parse: a torn write would not
+    require(isinstance(data, dict), "history is not an object")
+    return f"6 concurrent deals, history intact ({len(data)} keys)"
+
+
+def case_path_with_spaces_and_unicode() -> str:
+    root = Path(tempfile.mkdtemp(prefix="taste prøj ")) / "täst dir"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(_module().SKILL_DIR / "assets", root / "assets")
+    except OSError:
+        pass
+    (root / "index.html").write_text(CLEAN_PAGE, encoding="utf-8")
+    payload = call("taste_copy", {"files": "index.html", "kind": "place", "project_dir": str(root)})
+    require(payload.get("exit_code") in (0, 1), f"copy failed on a spaced/unicode path: {payload.get('output')[:200]}")
+    deal = call("taste_start", {"action": "deal", "page": "place", "trade": "bakery", "project_dir": str(root)})
+    require(deal.get("ok") is True, f"deal failed on a spaced/unicode path: {deal.get('output')[:200]}")
+    require((root / ".taste-skill").is_dir(), "no state dir written under the unicode path")
+    return "spaces + unicode ok"
+
+
+def case_timeout_clamp() -> str:
+    mod = _module()
+    require(mod._timeout_for("start.mjs", {"timeout": 1}) == 5, "a 1s timeout is not clamped up to 5")
+    require(mod._timeout_for("start.mjs", {"timeout": 999999}) == 1800, "an absurd timeout is not capped")
+    require(mod._timeout_for("gate.mjs", {}) == 900, "the gate default is not the browser budget")
+    require(mod._timeout_for("copy-lint.mjs", {}) == 240, "the plain default is not 240")
+    return "5 / 1800 / 900 / 240"
+
+
+def case_state_dir_resilience() -> str:
+    """HERMES_TASTE_STATE_DIR pointing at a FILE must not wedge the toolset: the
+    resolver falls back to a writable dir and status reports the one in use."""
+    mod = _module()
+    bogus = Path(tempfile.mkdtemp(prefix="taste-state-")) / "not-a-dir"
+    bogus.write_text("x", encoding="utf-8")
+    saved = os.environ.get("HERMES_TASTE_STATE_DIR")
+    os.environ["HERMES_TASTE_STATE_DIR"] = str(bogus)
+    try:
+        state = mod._state_dir()
+        require(state.is_dir(), f"state dir is not usable: {state}")
+        payload = call("taste_start", {"action": "types", "page": "place", "project_dir": str(project())})
+        require(payload.get("ok") is True, "the toolset stopped working with an unusable state dir")
+    finally:
+        if saved is None:
+            os.environ.pop("HERMES_TASTE_STATE_DIR", None)
+        else:
+            os.environ["HERMES_TASTE_STATE_DIR"] = saved
+        # leave no fallback dir behind in the repo (it is gitignored, but a clean
+        # worktree is the point of the check)
+        if state != mod.SKILL_DIR and "hermes-taste" in str(state) and state.name == ".state":
+            shutil.rmtree(state, ignore_errors=True)
+    return f"fell back to {state}"
+
+
+def case_photos_fetch_writes_files() -> str:
+    root = project()
+    pick = call("taste_photos", {"action": "pick", "trade": "cafe", "sections": "bar", "count": 1,
+                                 "seed": "sweep2", "project_dir": str(root)})
+    require(pick.get("ok") is True, f"pick failed: {pick.get('output')[:200]}")
+    import re as _re
+    ids = _re.findall(r"\b(m?\d{6,})\b", pick["output"])
+    require(ids, f"no frame id in the deal: {pick['output'][:300]}")
+    fetched = call("taste_photos", {"action": "fetch", "ids": ids[0], "out": "media",
+                                    "project_dir": str(root)})
+    require(fetched.get("exit_code") in (0, None), f"fetch failed: {fetched.get('output')[:300]}")
+    files = sorted((root / "media").glob("*")) if (root / "media").is_dir() else []
+    require(files, "fetch wrote no image")
+    # and a write aimed at the vendored tree must be refused, not performed
+    refused = call("taste_photos", {"action": "fetch", "ids": ids[0], "out": "assets/img",
+                                    "project_dir": str(root)})
+    require(refused.get("ok") is False, "a fetch into the skill symlink was allowed")
+    require("refusing to write" in refused["error"], f"unexpected refusal text: {refused['error'][:160]}")
+    return f"{len(files)} file(s) from frame {ids[0]}, skill write refused"
+
+
+def case_icons_fetch_writes_svg() -> str:
+    if FAST:
+        raise SkipTest("--fast (network)")
+    root = project()
+    payload = call("taste_icons", {"action": "fetch", "names": "google-docs", "out": "media/icons",
+                                   "project_dir": str(root)})
+    require(payload.get("exit_code") in (0, 1, None), f"fetch crashed: {payload.get('output')[:300]}")
+    svgs = list((root / "media" / "icons").glob("*.svg")) if (root / "media" / "icons").is_dir() else []
+    credits = root / "media" / "icons" / "icons-credits.json"
+    if payload.get("exit_code") != 0 and not svgs:
+        raise SkipTest(f"network unavailable for the icon CDN ({payload.get('exit_code')})")
+    require(svgs, "fetch wrote no svg")
+    require(credits.is_file(), "fetch wrote no icons-credits.json")
+    return f"{len(svgs)} svg + credits"
+
+
+
+def case_guide_cannot_read_outside_the_skill() -> str:
+    """A topic is a name, never a path. `../../etc/passwd` used to resolve and be
+    served (the candidate was joined raw), which let any caller read the box."""
+    for probe in ("../../etc/passwd", "../../../etc/passwd", "..%2f..%2fetc%2fpasswd",
+                  "/etc/passwd", "references/../../../../etc/hosts"):
+        payload = call("taste_guide", {"topic": probe})
+        require(payload.get("ok") is False, f"{probe!r} was served: {str(payload)[:200]}")
+        require("root:" not in json.dumps(payload), f"{probe!r} leaked file contents")
+    ok = call("taste_guide", {"topic": "layout-v4"})
+    require(ok.get("ok") is True and "layout" in ok["file"], "a real reference stopped working")
+    return "5 traversal attempts refused"
+
+
+def case_project_lock_is_cross_process() -> str:
+    """The in-process lock cannot stop a second Hermes process; the flock can.
+
+    Proven with a child process that holds the file lock while the parent calls a
+    tool: the call must be refused (or wait) rather than interleave writes.
+    """
+    import subprocess as _sp
+    import textwrap as _tw
+
+    mod = _module()
+    root = project()
+    holder = _tw.dedent(
+        f"""
+        import fcntl, sys, time, pathlib
+        d = pathlib.Path({str(root)!r}) / ".taste-skill"
+        d.mkdir(parents=True, exist_ok=True)
+        fh = open(d / ".lock", "a+b")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        sys.stdout.write("locked\\n"); sys.stdout.flush()
+        time.sleep(8)
+        """
+    )
+    proc = _sp.Popen([sys.executable, "-c", holder], stdout=_sp.PIPE, text=True)
+    try:
+        line = proc.stdout.readline() if proc.stdout else ""
+        require("locked" in line, f"helper did not take the lock: {line!r}")
+        saved = os.environ.get("HERMES_TASTE_LOCK_WAIT")
+        os.environ["HERMES_TASTE_LOCK_WAIT"] = "2"
+        try:
+            payload = call("taste_start", {"action": "types", "page": "place", "project_dir": str(root)})
+        finally:
+            if saved is None:
+                os.environ.pop("HERMES_TASTE_LOCK_WAIT", None)
+            else:
+                os.environ["HERMES_TASTE_LOCK_WAIT"] = saved
+        require(payload.get("ok") is False, f"a second process was allowed to interleave: {str(payload)[:200]}")
+        require("another Hermes process" in payload.get("error", ""), payload.get("error", "")[:200])
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+    after = call("taste_start", {"action": "types", "page": "place", "project_dir": str(root)})
+    require(after.get("ok") is True, "the project stayed locked after the holder died")
+    return "refused while held, free afterwards"
+
+
+
+def case_gate_hook_contract() -> str:
+    """mode=hook is a host Stop hook: it must emit {decision, reason} and must
+    not be callable without the page the host passes (it used to return empty
+    output for every host, i.e. the host got no decision at all)."""
+    mod = _module()
+    starter = (mod.SKILL_DIR / "assets" / "starter.html").read_text(encoding="utf-8")
+    seen = {}
+    for host, wanted in (("claude", "block"), ("codex", "block"), ("antigravity", "continue")):
+        root = project({"index.html": starter})
+        payload = call("taste_gate", {"mode": "hook", "hook": host, "page": "index.html",
+                                      "project_dir": str(root)})
+        out = (payload.get("output") or "").strip()
+        require(out.startswith("{"), f"{host}: no JSON decision on stdout: {out[:120]!r}")
+        decision = json.loads(out).get("decision")
+        require(decision == wanted, f"{host}: decision {decision!r}, expected {wanted!r}")
+        seen[host] = decision
+    refused = call("taste_gate", {"mode": "hook", "hook": "claude", "project_dir": str(project())})
+    require(refused.get("ok") is False and "needs page" in refused["error"],
+            f"hook without a page was accepted: {str(refused)[:160]}")
+    return ", ".join(f"{k}={v}" for k, v in seen.items())
+
+
 # ── main ────────────────────────────────────────────────────────────────────
 def main() -> int:
     global VERBOSE, FAST
@@ -888,6 +1109,18 @@ def main() -> int:
     check("atomic writes + profile janitor", case_atomic_write_and_janitor)
     check("status bar + counter wiring", case_status_bar_and_counter_wiring)
     check("handler reads == schema declares", case_handler_schema_agreement)
+
+    print("\nsweep 2 (state, concurrency, paths)")
+    check("publishing never touches the vendored tree", case_kit_writes_never_touch_vendored_tree)
+    check("per-project lock serializes runs", case_project_lock_serializes)
+    check("paths with spaces and unicode", case_path_with_spaces_and_unicode)
+    check("timeout clamp", case_timeout_clamp)
+    check("unusable state dir falls back", case_state_dir_resilience)
+    check("photos fetch writes files", case_photos_fetch_writes_files)
+    check("icons fetch writes svg + credits", case_icons_fetch_writes_svg)
+    check("guide cannot read outside the skill", case_guide_cannot_read_outside_the_skill)
+    check("project lock is cross-process", case_project_lock_is_cross_process)
+    check("gate hook emits a decision", case_gate_hook_contract)
 
     print("\nfailure paths")
     check("honest errors", case_errors_are_honest)

@@ -60,3 +60,6 @@ graphify-out/cache/
 
 # graphify build artifacts (regenerated per project; not source)
 graphify-out/
+
+# hermes-taste last-resort state dir (only used when $HOME is unwritable)
+plugins/hermes-taste/.state/

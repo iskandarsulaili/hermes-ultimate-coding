@@ -599,17 +599,26 @@ hermes plugins enable hermes-taste      # then: /taste status
 | Tool | What it does |
 |------|-------------|
 | `taste_status` | Node 22+? Which Chrome, and did this host need a `--no-sandbox` wrapper? Skill version + upstream commit, and whether a build is armed in the project. |
-| `taste_guide` | Read SKILL.md or any of the 22 references (`layout-v4`, `copy`, `sections`, `photos`, `moments`, `perf`, `gate`, …) — the rules the build is judged by. |
+| `taste_guide` | Read SKILL.md or any of the 22 references (`layout-v4`, `copy`, `sections`, `photos`, `moments`, `perf`, `gate`, …) — the rules the build is judged by. Topics are names, confined to the skill. |
 | `taste_start` | Deal three palettes + three type pairings for a page kind/trade, then print the Google Fonts link, stylesheet links and `:root` block for the pair you take. |
 | `taste_gate` | Arm a build, run the checks, read its state, or close it with the user's words. Exit 1 = the page may not be called finished. |
 | `taste_check` | The real-browser reviewer: layout, containment, text, nav, hover, motion, images, forms, a11y — FAIL/WARN per screen. `widths`, `narrow`/`no_narrow`, `stops`, `probe`, `address_allow`, `rhythm_widths`, `tiles_tol` and the `no_*` module switches are all reachable. |
 | `taste_copy` | Copy linter: chatbot residue, leftover placeholders, the old slop words, stock phrases, a device used as a tic. |
 | `taste_perf` | Bytes by type, requests, fonts, images, WebGL contexts, long tasks, FCP/LCP, layout shift against the budget in `references/perf.md`. |
-| `taste_effects` | List / deal / index / gallery the shader and pattern effect kit (tech, gaming and software pages only). |
+| `taste_effects` | List / deal / index / gallery the shader and pattern effect kit (tech, gaming and software pages only). `index`/`gallery`/`publish` run in the writable work copy, never in the vendored tree. |
 | `taste_moments` | List / deal / audit the scroll and entrance moments, respecting the 4-live-WebGL budget. |
 | `taste_photos` | 413 vetted photographs by trade, a live Wikimedia search for stand-ins (`subject`, `place`, `tone`), fetch into the site, and the one footer credit line (`href`, `page`). |
 | `taste_icons` | Real brand / file-type / UI icons (Gil Barbara CC0, Simple Icons CC0, vscode-icons MIT, Lucide ISC) written into the site as SVGs with credits; `size`, `tile`, `mono`, `nocrop`, `mask`, `base`, `limit`, `tags`. |
 | `taste_shoot` | Full-page screenshot plus one tile per section at desktop and phone width, so the page can be looked at instead of inferred. |
+
+**Safe by construction.** Commands that publish (`effects index|gallery|publish`, `moments index|gallery`)
+run against a writable copy of the skill in the plugin's state dir, so the vendored tree stays
+byte-identical and a read-only install still works; every output path (`out`, `dir`, `tiles`) is
+resolved and **refused** if it would land inside the skill — a project whose `assets/` is symlinked to
+the skill cannot accidentally publish into it. Runs are serialized per project across processes (thread lock + OS file lock, because the tools
+share `.taste-skill/`), a cancelled call kills the whole Node/Chrome tree, and the `--no-sandbox` wrapper is
+POSIX-only (on Windows the tool reports "no usable browser" instead of writing a script Windows cannot
+execute). Upstream's MIT text ships in `licenses/tasteskill-LICENSE` with `THIRD_PARTY_NOTICES.md`.
 
 **Two host preconditions, both real.** Node 22+ (the scripts need global `WebSocket`/`fetch`), and
 a Chrome/Chromium/Edge binary. On Ubuntu 23.10+ AppArmor blocks Chrome's unprivileged
@@ -926,7 +935,7 @@ python3 claude-code/test_lsp.py                                  # LSP suite
 python3 claude-code/test_bridge.py                               # MCP bridge suite (34 checks)
 python3 tools/plugin_usage.py                                    # activity tracking
 hermes plugins validate plugins/hermes-taste                     # manifest + declared-tool gate
-python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (29 checks, real Chrome)
+python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (39 checks, real Chrome)
 python3 tools/taste_flag_audit.py                                 # every CLI flag must be typed (drift gate)
 python3 tools/taste_benchmark.py --browser                        # per-tool cold/warm timings
 ```

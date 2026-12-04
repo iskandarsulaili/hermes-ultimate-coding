@@ -436,7 +436,15 @@ def _write_no_sandbox_wrapper(exe: str) -> Optional[str]:
     """Chrome on Ubuntu 23.10+ (AppArmor-restricted unprivileged user
     namespaces) aborts with "No usable sandbox!". The scripts pass no
     --no-sandbox and cannot be told to, but they DO honour CHROME_PATH — so
-    point CHROME_PATH at a two-line wrapper that adds the flag."""
+    point CHROME_PATH at a two-line wrapper that adds the flag.
+
+    POSIX only: the shim is a `/bin/sh` script. On Windows a `#!/bin/sh` file is
+    not executable by CreateProcess, so writing one there would turn a working
+    browser into an unusable path — Windows gets the honest "no usable browser"
+    answer instead (its Chrome starts without the user-namespace problem).
+    """
+    if os.name != "posix":
+        return None
     wrapper = _state_dir() / "chrome"
     body = f'#!/bin/sh\nexec {shlex.quote(exe)} --no-sandbox "$@"\n'
     return str(wrapper) if _write_atomic(wrapper, body, 0o755) else None
@@ -598,6 +606,102 @@ def _hints(script: str, exit_code: Optional[int]) -> str:
     return table.get(script, {}).get(int(exit_code), "")
 
 
+_PROJECT_LOCKS: Dict[str, Any] = {}
+
+
+def _project_lock(project_dir: Path, wait_s: Optional[int] = None):
+    """Exclusive lock per project directory.
+
+    gate.mjs writes .taste-skill/build.json, start.mjs appends to history.json,
+    consistency.mjs and shoot.mjs own crops/tiles. Two agent turns (or two
+    sessions) running the same project concurrently clobber those files: the
+    gate can read a half-written marker and report "unreadable", or two rounds
+    can overwrite each other's verdict. Serializing per project costs nothing —
+    a browser run is the expensive part and they cannot usefully overlap anyway.
+    """
+    import threading
+
+    key = str(project_dir.resolve())
+    entry = _PROJECT_LOCKS.setdefault(key, {"lock": threading.Lock(), "depth": 0})
+
+    class _Guard:
+        """In-process lock + an OS file lock.
+
+        The thread lock alone only protects one Hermes process. Two sessions (or
+        a CLI run next to the gateway) share the same `.taste-skill/`, so the
+        marker/history/crops still raced. `flock` (POSIX) and `msvcrt.locking`
+        (Windows) are held by the OS and released automatically when a process
+        dies, so a killed run cannot leave the project locked forever.
+        """
+
+        def __enter__(self_inner):
+            limit = float(wait_s if wait_s is not None else _env_int("HERMES_TASTE_LOCK_WAIT", 300))
+            got = entry["lock"].acquire(timeout=max(1.0, limit))
+            if not got:
+                raise TasteError(
+                    f"another taste run has been holding {project_dir} for over {int(limit)}s in this "
+                    "session; let it finish (or raise HERMES_TASTE_LOCK_WAIT)"
+                )
+            self_inner._fh = None
+            try:
+                lock_dir = project_dir / ".taste-skill"
+                lock_dir.mkdir(parents=True, exist_ok=True)
+                fh = open(lock_dir / ".lock", "a+b")
+                deadline = time.time() + max(1.0, limit)
+                while True:
+                    try:
+                        if os.name == "posix":
+                            import fcntl
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        else:  # pragma: no cover - Windows
+                            import msvcrt
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        self_inner._fh = fh
+                        break
+                    except OSError:
+                        if time.time() > deadline:
+                            fh.close()
+                            entry["lock"].release()
+                            raise TasteError(
+                                f"another Hermes process is running taste tools in {project_dir} "
+                                f"(waited {int(limit)}s). They share .taste-skill/ state, so the run "
+                                "was refused rather than risking a clobbered marker or history."
+                            )
+                        time.sleep(0.25)
+            except TasteError:
+                raise
+            except Exception:
+                # a filesystem that cannot host the lock must not break the run
+                logger.debug("taste: project file lock unavailable", exc_info=True)
+            return self_inner
+
+        def __exit__(self_inner, *exc_info):
+            fh = getattr(self_inner, "_fh", None)
+            if fh is not None:
+                try:
+                    if os.name == "posix":
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    else:  # pragma: no cover - Windows
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except Exception:
+                    pass
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+            try:
+                entry["lock"].release()
+            except Exception:
+                pass
+            return False
+
+    return _Guard()
+
+
 def _run_script(
     script: str,
     argv: Sequence[str],
@@ -608,7 +712,15 @@ def _run_script(
     stdin_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run one vendored script and return a structured, honest result."""
-    path = SCRIPTS_DIR / script
+    scripts_dir = SCRIPTS_DIR
+    kit_root = SKILL_DIR
+    action = str(argv[0]) if argv else ""
+    if action in KIT_WRITING_ACTIONS.get(script, set()):
+        # index / gallery / publish write next to the script; run the copy so the
+        # vendored tree stays untouched (and a read-only install still works)
+        kit_root = _kit_workdir()
+        scripts_dir = kit_root / "scripts"
+    path = scripts_dir / script
     if not path.is_file():
         raise TasteError(f"vendored script missing: {path}")
 
@@ -636,6 +748,27 @@ def _run_script(
 
     cmd = [node["path"], str(path)] + [str(a) for a in argv if a is not None]
     started = time.time()
+    with _project_lock(project_dir):
+        return _spawn_and_collect(
+            cmd, script=script, project_dir=project_dir, timeout=timeout,
+            stdin_text=stdin_text, kit_root=kit_root, started=started,
+            env=env, needs_browser=needs_browser or script in BROWSER_SCRIPTS,
+        )
+
+
+def _spawn_and_collect(
+    cmd: Sequence[str],
+    *,
+    script: str,
+    project_dir: Path,
+    timeout: int,
+    stdin_text: Optional[str],
+    kit_root: Path,
+    started: float,
+    env: Dict[str, str],
+    needs_browser: bool,
+) -> Dict[str, Any]:
+    """Spawn the CLI, collect its output, kill the tree on timeout/interrupt."""
     try:
         proc = _spawn(
             cmd,
@@ -650,6 +783,7 @@ def _run_script(
         raise TasteError(f"could not start {script}: {exc}") from exc
 
     timed_out = False
+    interrupted = False
     try:
         out, _ = proc.communicate(input=stdin_text, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -659,9 +793,16 @@ def _run_script(
             out, _ = proc.communicate(timeout=10)
         except Exception:
             out = ""
-    except Exception as exc:  # pragma: no cover
+    except KeyboardInterrupt:
+        # The agent's own turn was cancelled mid-run: the child tree (and its
+        # Chrome) must die with it, then the interrupt is re-raised so the tool
+        # call really stops instead of silently reporting empty output.
+        interrupted = True
+        kill_tree(proc, grace=2.0)
+        raise
+    except BaseException:
         kill_tree(proc)
-        out = f"{script}: {exc}"
+        raise
 
     duration_ms = int((time.time() - started) * 1000)
     output, truncated = _clip(out or "")
@@ -670,6 +811,7 @@ def _run_script(
         "ok": bool(exit_code == 0),
         "exit_code": exit_code,
         "script": script,
+        "kit_root": str(kit_root),
         "argv": cmd[2:],
         "cwd": str(project_dir),
         "duration_ms": duration_ms,
@@ -679,6 +821,8 @@ def _run_script(
     if timed_out:
         result["timeout"] = True
         result["ok"] = False
+    if interrupted:  # pragma: no cover - defensive, the branch re-raises
+        result["interrupted"] = True
     hint = _hints(script, exit_code)
     if hint:
         result["hint"] = hint
@@ -736,6 +880,84 @@ def _switch(args: Dict[str, Any], key: str, flag: Optional[str] = None) -> List[
 # =============================================================================
 # Tool: taste_status
 # =============================================================================
+
+#: Upstream commands that WRITE inside the skill folder (index.json, the
+#: galleries, publish/). Running them against the vendored tree would dirty a
+#: versioned, byte-identical copy — and fail outright on a read-only install.
+KIT_WRITING_ACTIONS = {
+    "effects.mjs": {"index", "gallery", "publish"},
+    "moments.mjs": {"index", "gallery"},
+}
+
+_KIT_LOCK: Dict[str, Any] = {}
+
+
+def _kit_workdir() -> Path:
+    """A writable copy of the vendored skill for commands that publish.
+
+    Built once per content version (the upstream tree hash decides staleness) and
+    reused afterwards, so the vendored tree keeps its byte-identical invariant
+    and a read-only install still works.
+    """
+    import hashlib
+    import threading
+
+    lock = _KIT_LOCK.setdefault("lock", threading.Lock())
+    with lock:
+        target = _state_dir() / "kit"
+        stamp = target / ".source-sha256"
+        try:
+            desired = hashlib.sha256(
+                ((PLUGIN_DIR / "UPSTREAM.json").read_text(encoding="utf-8")).encode()
+            ).hexdigest()
+        except Exception:
+            desired = ""
+        try:
+            if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == desired:
+                return target
+        except Exception:
+            pass
+        shutil.rmtree(target, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(SKILL_DIR, target, symlinks=True)
+        _write_atomic(stamp, desired or "unknown")
+        logger.info("taste: built the kit work copy at %s", target)
+        return target
+
+
+
+def _guard_write_target(target: Any, project_dir: Path, what: str) -> None:
+    """Refuse to write into the vendored skill or the plugin folder.
+
+    A real project can have `assets/` symlinked (or copied) from the skill, and
+    `--out assets/img` then resolves *through* the link into a versioned tree:
+    the fetch succeeded and silently modified the vendored asset library (an
+    untracked `skill/assets/img/` broke the byte-identical invariant). Publishing
+    must land in the caller's project; anything that resolves inside the skill is
+    a mistake worth stopping with a fix, not a warning.
+    """
+    if target is None or target is True or str(target).strip() == "":
+        return
+    raw = Path(str(target))
+    path = raw if raw.is_absolute() else (project_dir / raw)
+    try:
+        resolved = path.resolve()
+    except Exception:
+        return
+    for guarded, label in ((SKILL_DIR, "the vendored skill"), (PLUGIN_DIR, "the plugin folder")):
+        try:
+            inside = resolved == guarded or guarded in resolved.parents
+        except Exception:
+            inside = False
+        if inside:
+            raise TasteError(
+                f"{what}: refusing to write to {resolved} — that is inside {label}. "
+                "Write into the project instead (a path under project_dir that is not the skill), "
+                "or copy the assets into the site first; publishing into the vendored tree would "
+                "modify a versioned, byte-identical copy."
+            )
+
+
 def _build_state(project_dir: Optional[Path]) -> Dict[str, Any]:
     """The gate keeps its build in .taste-skill/ — surface it so the agent does
     not have to guess whether a build is armed."""
@@ -922,15 +1144,25 @@ def _handle_taste_guide(args: Dict[str, Any], **kwargs: Any) -> str:
         if topic in ("skill", "skill.md", "SKILL.md", ""):
             path = SKILL_DIR / "SKILL.md"
         else:
-            name = topic
-            for candidate in (name, name + ".md", name.replace("references/", "")):
-                if (REFERENCES_DIR / candidate).is_file():
-                    path = REFERENCES_DIR / candidate
+            name = str(topic).replace("references/", "").replace("\\", "/")
+            path = None
+            for candidate in (name, name + ".md"):
+                for base in (REFERENCES_DIR, SKILL_DIR):
+                    probe = (base / candidate)
+                    try:
+                        resolved = probe.resolve()
+                        # a topic is a name, never a path: "../../etc/passwd"
+                        # resolved fine and was served before this guard
+                        if SKILL_DIR.resolve() not in resolved.parents and resolved != SKILL_DIR.resolve():
+                            continue
+                    except Exception:
+                        continue
+                    if resolved.is_file():
+                        path = resolved
+                        break
+                if path is not None:
                     break
-                if (SKILL_DIR / candidate).is_file():
-                    path = SKILL_DIR / candidate
-                    break
-            else:
+            if path is None:
                 raise TasteError(
                     f"unknown topic {topic!r}. Use 'skill', 'list', or one of: " + ", ".join(refs)
                 )
@@ -1026,7 +1258,15 @@ def _handle_taste_gate(args: Dict[str, Any], **kwargs: Any) -> str:
             host = str(args.get("hook") or "claude").strip().lower()
             if host not in ("claude", "codex", "antigravity"):
                 raise TasteError("hook must be claude, codex or antigravity (gate.mjs rejects anything else)")
-            argv += ["--hook", host]
+            target = str(args.get("page") or args.get("url") or "").strip()
+            if not target:
+                # without the page the gate takes its "nothing to check" path and
+                # writes NOTHING to stdout, so the host receives no decision at all
+                raise TasteError(
+                    "mode=hook needs page (or url): the agent host passes the file that was being "
+                    "stopped on, and gate.mjs prints its {decision, reason} JSON only when it has one"
+                )
+            argv += ["--hook", host, target]
         else:
             raise TasteError("mode must be arm | run | done | hook | status")
 
@@ -1040,9 +1280,17 @@ def _handle_taste_gate(args: Dict[str, Any], **kwargs: Any) -> str:
             argv.append("--quick")
         argv += _extra_args(args)
 
-        return _ok(
-            _run_script("gate.mjs", argv, project_dir=project_dir, timeout=_timeout_for("gate.mjs", args))
-        )
+        result = _run_script("gate.mjs", argv, project_dir=project_dir, timeout=_timeout_for("gate.mjs", args))
+        if mode == "hook" and result.get("exit_code") == 0 and not (result.get("output") or "").strip():
+            # upstream semantics: a hook that has nothing to object to stays
+            # silent (exit 0 + no stdout = allow). Say so, or an empty result
+            # reads as a broken hook.
+            result["hook_decision"] = "allow (silent: nothing to object to, or the page was already reported)"
+            result["hint"] = (
+                "empty output with exit 0 IS the host's allow/continue. The gate only prints "
+                "{decision, reason} when it has a build to judge or advice to give."
+            )
+        return _ok(result)
     except TasteError as exc:
         return _fail(str(exc))
     except Exception as exc:
@@ -1058,6 +1306,7 @@ def _handle_taste_check(args: Dict[str, Any], **kwargs: Any) -> str:
         if not target:
             raise TasteError("target is required: a page file, a folder holding index.html, or a URL")
         project_dir = _project_dir(args)
+        _guard_write_target(args.get("out"), project_dir, "taste_check")
         argv: List[str] = [target]
         argv += _flag(args, "widths")
         argv += _flag(args, "kind", "--type")
@@ -1185,6 +1434,7 @@ def _handle_taste_effects(args: Dict[str, Any], **kwargs: Any) -> str:
                 "taste_check and taste_shoot start their own local server."
             )
         project_dir = _project_dir(args)
+        _guard_write_target(args.get("out"), project_dir, f"taste_effects {action}")
         argv: List[str] = [action]
         for key in ("page", "palette", "family", "seed", "history", "slots", "count", "on", "out", "url",
                     "profile", "port", "w", "h", "dpr", "wait", "seconds", "palettes", "root",
@@ -1229,6 +1479,7 @@ def _handle_taste_moments(args: Dict[str, Any], **kwargs: Any) -> str:
                 "taste_check starts its own local server."
             )
         project_dir = _project_dir(args)
+        _guard_write_target(args.get("out"), project_dir, f"taste_moments {action}")
         argv: List[str] = [action]
         if action == "check":
             target = str(args.get("target") or args.get("page_file") or "").strip()
@@ -1266,6 +1517,8 @@ def _handle_taste_photos(args: Dict[str, Any], **kwargs: Any) -> str:
         if action not in _PHOTO_ACTIONS:
             raise TasteError(f"action must be one of {sorted(_PHOTO_ACTIONS)}")
         project_dir = _project_dir(args)
+        for key in ("out", "dir"):
+            _guard_write_target(args.get(key), project_dir, f"taste_photos {action}")
         argv: List[str] = [action]
         query = args.get("query") or args.get("words")
         if action == "search" and query:
@@ -1316,6 +1569,7 @@ def _handle_taste_icons(args: Dict[str, Any], **kwargs: Any) -> str:
         if action not in _ICON_ACTIONS:
             raise TasteError(f"action must be one of {sorted(_ICON_ACTIONS)}")
         project_dir = _project_dir(args)
+        _guard_write_target(args.get("out"), project_dir, f"taste_icons {action}")
         argv: List[str] = [action]
         words = args.get("query") or args.get("names")
         if action == "find":
@@ -1362,6 +1616,8 @@ def _handle_taste_shoot(args: Dict[str, Any], **kwargs: Any) -> str:
             raise TasteError("url is required: a page file or a folder holding index.html")
         out = str(args.get("out") or "shots/page.png")
         project_dir = _project_dir(args)
+        _guard_write_target(out, project_dir, "taste_shoot")
+        _guard_write_target(args.get("tiles"), project_dir, "taste_shoot tiles")
         argv: List[str] = ["--url", url, "--out", out]
         for key in ("w", "h", "wait", "port", "root", "tiles", "profile"):
             argv += _flag(args, key)
