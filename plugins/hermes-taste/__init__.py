@@ -256,6 +256,74 @@ _CHROME_CACHE: Dict[str, Any] = {}
 _CHROME_PROBE_TTL_S = 7 * 24 * 3600
 
 
+def _write_atomic(path: Path, body: str, mode: Optional[int] = None) -> bool:
+    """Write a file so a concurrent reader never sees half of it.
+
+    Two Hermes sessions (or a session and a cron run) resolve Chrome at the same
+    time; a plain write_text can leave a truncated wrapper or an empty cache that
+    the other process then trusts. Same-directory temp + os.replace is atomic on
+    every platform we run on.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+        tmp.write_text(body, encoding="utf-8")
+        if mode is not None:
+            tmp.chmod(mode)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        logger.warning("taste: could not write %s", path, exc_info=True)
+        return False
+
+
+def _prune_stale_profiles(max_age_s: int = 6 * 3600) -> int:
+    """Remove Chrome profile dirs a killed run left behind.
+
+    The scripts profile under $TASTE_SKILL_TMP (our state dir) and normally delete
+    their own folder; a SIGKILL or a host reboot leaves `run-*` trees that grow
+    forever. Returns how many were removed (reported by taste_status).
+    """
+    removed = 0
+    root = _state_dir() / "tmp"
+    if not root.is_dir():
+        return 0
+    now = time.time()
+    for base in root.rglob("*"):
+        if not base.is_dir():
+            continue
+        name = base.name
+        if not (name.startswith("run-") or name in ("consistency", "perf", "fx", "moments", "shoot")):
+            continue
+        try:
+            age = now - base.stat().st_mtime
+        except OSError:
+            continue
+        if age < max_age_s:
+            continue
+        try:
+            # a profile still in use is recent by definition: the mtime moves
+            shutil.rmtree(base, ignore_errors=True)
+            removed += 1
+        except Exception:
+            continue
+    return removed
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    try:
+        for entry in path.rglob("*"):
+            try:
+                if entry.is_file():
+                    total += entry.stat().st_size
+            except OSError:
+                continue
+    except Exception:
+        return total
+    return total
+
+
 def _chrome_candidates() -> List[str]:
     out: List[str] = []
     for key in ("HERMES_TASTE_CHROME", "CHROME_PATH"):
@@ -371,13 +439,7 @@ def _write_no_sandbox_wrapper(exe: str) -> Optional[str]:
     point CHROME_PATH at a two-line wrapper that adds the flag."""
     wrapper = _state_dir() / "chrome"
     body = f'#!/bin/sh\nexec {shlex.quote(exe)} --no-sandbox "$@"\n'
-    try:
-        wrapper.write_text(body, encoding="utf-8")
-        wrapper.chmod(0o755)
-        return str(wrapper)
-    except Exception:
-        logger.warning("taste: could not write Chrome wrapper", exc_info=True)
-        return None
+    return str(wrapper) if _write_atomic(wrapper, body, 0o755) else None
 
 
 def _chrome_info(refresh: bool = False) -> Dict[str, Any]:
@@ -392,6 +454,15 @@ def _chrome_info(refresh: bool = False) -> Dict[str, Any]:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
         except Exception:
             cached = {}
+
+    if not _CHROME_CACHE.get("pruned"):
+        _CHROME_CACHE["pruned"] = True
+        try:
+            pruned = _prune_stale_profiles()
+            if pruned:
+                logger.info("taste: pruned %d stale Chrome profile(s)", pruned)
+        except Exception:
+            logger.debug("taste: profile prune skipped", exc_info=True)
 
     candidates = _chrome_candidates()
     cached_source = cached.get("source")
@@ -454,10 +525,7 @@ def _chrome_info(refresh: bool = False) -> Dict[str, Any]:
             "probe said: " + (info.get("detail") or "nothing")
         )[:900]
     else:
-        try:
-            cache_file.write_text(json.dumps(info, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        _write_atomic(cache_file, json.dumps(info, indent=2))
 
     _CHROME_CACHE["info"] = info
     return info
@@ -499,26 +567,34 @@ def _clip(text: str, limit: Optional[int] = None) -> Tuple[str, bool]:
 def _hints(script: str, exit_code: Optional[int]) -> str:
     table: Dict[str, Dict[int, str]] = {
         "gate.mjs": {
-            1: "GATE: FAILs remain — the build may not end. Fix them (or waive a genuine false positive via .taste-skill/waivers.json) and run again.",
-            2: "the gate could not check the page (missing page, no Chrome, or a server error) — fix the precondition, it is not a pass.",
-            3: "gate refused: the build markers are inconsistent (see output).",
+            1: "GATE: FAILs remain (or the repair rounds are used up) — the build may not end. Fix them, or waive a genuine false positive in .taste-skill/waivers.json, then run again.",
+            2: "the gate could not run: a bad flag value, an unreadable build marker, or the checks passed 9.5 minutes. This is not a pass.",
+            3: "GATE: SETUP — the gate cannot check this target (not a local page, or the page is not a file it can serve). Arm the right target (mode=arm with a local page) and run again. Nothing was judged.",
         },
         "consistency.mjs": {
             1: "FAILs found — fix them; WARNs need a judgement call, not a fix.",
-            2: "the page could not be checked at all (bad path, no Chrome, port busy).",
+            2: "the page could not be checked at all (bad path, no Chrome, port busy, or the page threw). Nothing was judged.",
         },
         "copy-lint.mjs": {
             1: "copy FAILs (slop words, stock phrases, machine residue, a device used as a tic) — the gate blocks on these.",
-            2: "usage error or an unreadable file.",
+            2: "usage error or an unreadable file (a strict parser: an unknown flag also lands here).",
         },
         "perf.mjs": {
             1: "a performance check FAILed — see the budget in references/perf.md.",
-            2: "the run timed out; results are partial.",
+            2: "the run timed out; results below are partial.",
         },
-        "start.mjs": {2: "that palette/type pairing is not on this kind's list (pass force=true only with a reason)."},
+        "start.mjs": {
+            2: "that palette/type pairing is not on this kind's list (pass force=true only with a reason).",
+        },
+        "photos.mjs": {
+            1: "usage error (a strict subcommand was given bad arguments), or the trade/library cannot answer — read the message.",
+        },
+        "icons.mjs": {
+            1: "no icon resolved (the name is not in that set) or the fetch could not write.",
+        },
     }
     if exit_code is None:
-        return "the script did not finish (timeout or killed) — narrow the run (lower widths/runs) or raise timeout."
+        return "the script did not finish (timeout or killed) — narrow the run (fewer widths/runs) or raise timeout."
     return table.get(script, {}).get(int(exit_code), "")
 
 
@@ -690,15 +766,48 @@ def _build_state(project_dir: Optional[Path]) -> Dict[str, Any]:
     return state
 
 
+def _kit_counts() -> Dict[str, Any]:
+    """Counts from the four vendored kits, so a caller knows what can be dealt
+    without running a deal (and can spot an unindexed kit before it fails)."""
+    out: Dict[str, Any] = {}
+    for name, rel in (
+        ("effects", "assets/effects/index.json"),
+        ("moments", "assets/moments/index.json"),
+        ("photos", "assets/photos/photos.json"),
+        ("icons", "assets/icons/index.json"),
+    ):
+        path = SKILL_DIR / rel
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            out[name] = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "path": str(path)}
+            continue
+        if isinstance(data, dict):
+            listing = data.get("effects") or data.get("moments") or data.get("photos")
+            if isinstance(listing, list):
+                count = len(listing)
+            elif isinstance(data.get("apps"), list):
+                count = sum(len(v) for k, v in data.items() if isinstance(v, list))
+            else:
+                count = len(data)
+        elif isinstance(data, list):
+            count = len(data)
+        else:
+            count = 0
+        out[name] = {"ok": True, "count": count, "path": str(path)}
+    return out
+
+
 def _handle_taste_status(args: Dict[str, Any], **kwargs: Any) -> str:
     try:
+        refresh = bool(args.get("refresh"))
         project_dir: Optional[Path]
         try:
             project_dir = _project_dir(args)
         except TasteError:
             project_dir = None
-        node = _node_info()
-        chrome = _chrome_info()
+        node = _node_info(refresh=refresh)
+        chrome = _chrome_info(refresh=refresh)
         skill_md = SKILL_DIR / "SKILL.md"
         version = ""
         skill_name = ""
@@ -713,25 +822,52 @@ def _handle_taste_status(args: Dict[str, Any], **kwargs: Any) -> str:
                             version = token.strip(" .`")
         except Exception:
             pass
-        upstream = {}
+        upstream: Dict[str, Any] = {}
         try:
             upstream = json.loads((PLUGIN_DIR / "UPSTREAM.json").read_text(encoding="utf-8"))
         except Exception:
             upstream = {}
         missing = [name for name in SCRIPTS if not (SCRIPTS_DIR / name).is_file()]
         refs = sorted(p.name for p in REFERENCES_DIR.glob("*.md")) if REFERENCES_DIR.is_dir() else []
+        node_ready = bool(node.get("ok"))
+        browser_ready = bool(chrome.get("ok"))
+        build = _build_state(project_dir)
+        state = _state_dir()
+        kits = _kit_counts()
+        kits_ok = all(v.get("ok") for v in kits.values())
+        # The gate's own marker carries the verdict and the round it is on.
+        gate_state: Dict[str, Any] = {}
+        if project_dir is not None:
+            try:
+                raw = json.loads((project_dir / ".taste-skill" / "build.json").read_text(encoding="utf-8"))
+                gate_state = {
+                    "status": raw.get("status"),
+                    "round": raw.get("round"),
+                    "rounds": raw.get("rounds"),
+                    "fails": raw.get("fails"),
+                    "last_run": raw.get("lastRun") or raw.get("last_run"),
+                }
+            except Exception:
+                gate_state = {}
         return _ok(
             {
-                "ok": bool(node.get("ok") and chrome.get("ok") and not missing),
+                # `ok` is the whole toolset: every script present, node, browser, kits.
+                "ok": bool(node_ready and browser_ready and not missing and kits_ok),
+                "node_ready": node_ready,
+                "browser_ready": browser_ready,
+                "ready_without_browser": bool(node_ready and not missing),
                 "plugin": "hermes-taste",
                 "version": "1.0.0",
-                "state_dir": str(_state_dir()),
+                "refreshed": refresh,
+                "state_dir": str(state),
+                "state_bytes": _dir_size(state),
                 "node": node,
                 "chrome": {
                     "ok": chrome.get("ok"),
                     "mode": chrome.get("mode"),
                     "source": chrome.get("source"),
                     "chrome_path": chrome.get("chrome_path"),
+                    "cached": chrome.get("cached"),
                     "detail": chrome.get("detail"),
                 },
                 "skill": {
@@ -744,8 +880,11 @@ def _handle_taste_status(args: Dict[str, Any], **kwargs: Any) -> str:
                     "references": refs,
                     "references_count": len(refs),
                 },
+                "kits": kits,
                 "project_dir": str(project_dir) if project_dir else None,
-                "build": _build_state(project_dir),
+                "project_bytes": _dir_size(project_dir / ".taste-skill") if project_dir else None,
+                "build": build,
+                "gate": gate_state,
                 "env": {
                     "HERMES_TASTE_NODE": _env("HERMES_TASTE_NODE"),
                     "HERMES_TASTE_CHROME": _env("HERMES_TASTE_CHROME"),
@@ -837,6 +976,8 @@ def _handle_taste_start(args: Dict[str, Any], **kwargs: Any) -> str:
         argv += _flag(args, "surface")
         argv += _flag(args, "muted")
         argv += _flag(args, "history")
+        argv += _flag(args, "kind")
+        argv += _switch(args, "no_record")
         mode = str(args.get("mode") or "").strip()
         if mode in ("dark", "light"):
             argv.append("--" + mode)
@@ -882,7 +1023,10 @@ def _handle_taste_gate(args: Dict[str, Any], **kwargs: Any) -> str:
                 raise TasteError("mode=done needs done_text: quote what the user said to close the build")
             argv.append(str(text))
         elif mode == "hook":
-            argv += ["--hook", str(args.get("hook") or "claude")]
+            host = str(args.get("hook") or "claude").strip().lower()
+            if host not in ("claude", "codex", "antigravity"):
+                raise TasteError("hook must be claude, codex or antigravity (gate.mjs rejects anything else)")
+            argv += ["--hook", host]
         else:
             raise TasteError("mode must be arm | run | done | hook | status")
 
@@ -920,6 +1064,11 @@ def _handle_taste_check(args: Dict[str, Any], **kwargs: Any) -> str:
         for key in ("category", "audience", "place", "products", "primary", "profile", "out", "root", "port"):
             argv += _flag(args, key)
         argv += _flag(args, "tiles_tol")
+        argv += _flag(args, "narrow")
+        argv += _flag(args, "address_allow")
+        argv += _flag(args, "probe")
+        argv += _switch(args, "no_narrow")
+        argv += _switch(args, "no_rhythm_expand")
         argv += _flag(args, "rhythm_widths")
         argv += _switch(args, "quick")
         argv += _switch(args, "json")
@@ -948,17 +1097,30 @@ def _handle_taste_check(args: Dict[str, Any], **kwargs: Any) -> str:
 def _handle_taste_copy(args: Dict[str, Any], **kwargs: Any) -> str:
     try:
         raw = args.get("files") or args.get("target") or ""
+        base = _project_dir(args)
         if isinstance(raw, str):
-            files = [p for p in raw.split(",") if p.strip()] if "," in raw else ([raw] if raw.strip() else [])
+            text = raw.strip()
+            if not text:
+                files = []
+            elif "," in text and not (base / os.path.expanduser(text)).exists() and not Path(
+                os.path.expanduser(text)
+            ).exists():
+                # A list of paths. Split only when the whole string is not itself
+                # a path: a file legally named "a,b.html" must not become two.
+                files = [p.strip() for p in text.split(",") if p.strip()]
+            else:
+                files = [text]
         elif isinstance(raw, (list, tuple)):
             files = [str(p) for p in raw]
         else:
             files = []
         if not files:
             raise TasteError("files is required: one or more page files, folders, .md or .txt drafts")
-        project_dir = _project_dir(args)
+        project_dir = base
         argv: List[str] = list(files)
         argv += _flag(args, "kind")
+        if not args.get("kind"):
+            argv += _flag(args, "page")
         argv += _flag(args, "year")
         argv += _switch(args, "json")
         argv += _extra_args(args)
@@ -1025,7 +1187,8 @@ def _handle_taste_effects(args: Dict[str, Any], **kwargs: Any) -> str:
         project_dir = _project_dir(args)
         argv: List[str] = [action]
         for key in ("page", "palette", "family", "seed", "history", "slots", "count", "on", "out", "url",
-                    "profile", "port", "w", "h", "dpr", "wait", "seconds"):
+                    "profile", "port", "w", "h", "dpr", "wait", "seconds", "palettes", "root",
+                    "zoom", "factor"):
             argv += _flag(args, key)
         argv += _switch(args, "json")
         argv += _switch(args, "quiet")
@@ -1035,6 +1198,7 @@ def _handle_taste_effects(args: Dict[str, Any], **kwargs: Any) -> str:
         argv += _switch(args, "reduced")
         argv += _switch(args, "gpu")
         argv += _flag(args, "exclude")
+        argv += _extra_args(args)
         needs_browser = action in {"shot", "perf"}
         return _ok(
             _run_script(
@@ -1072,11 +1236,12 @@ def _handle_taste_moments(args: Dict[str, Any], **kwargs: Any) -> str:
                 raise TasteError("action=check needs target: the built page .html")
             argv.append(target)
         for key in ("page", "count", "seed", "history", "scene", "effects", "contexts", "exclude",
-                    "kind", "fits", "out", "only", "widths", "states", "port", "probe"):
+                    "kind", "fits", "out", "only", "widths", "states", "port", "probe", "profile", "url"):
             argv += _flag(args, key)
         argv += _switch(args, "json")
         argv += _switch(args, "photo")
         argv += _switch(args, "reduced")
+        argv += _extra_args(args)
         return _ok(
             _run_script(
                 "moments.mjs", argv, project_dir=project_dir,
@@ -1112,7 +1277,7 @@ def _handle_taste_photos(args: Dict[str, Any], **kwargs: Any) -> str:
             argv.append(str(ids))
         for key in ("trade", "sections", "seed", "history", "count", "tone", "place", "setting",
                     "pictures", "out", "dir", "hero", "big", "adapted", "brief", "min", "orientation",
-                    "trade_words"):
+                    "trade_words", "href", "subject", "page"):
             argv += _flag(args, key)
         argv += _switch(args, "json")
         argv += _switch(args, "draft_lead")
@@ -1123,8 +1288,13 @@ def _handle_taste_photos(args: Dict[str, Any], **kwargs: Any) -> str:
         argv += _switch(args, "commons_only")
         argv += _switch(args, "lqip")
         argv += _switch(args, "places")
+        argv += _extra_args(args)
         argv += _switch(args, "write")
         argv += _switch(args, "text")
+        argv += _switch(args, "no_recent")
+        argv += _switch(args, "detail_only")
+        if args.get("product_without_photos") or action == "product-without-photos":
+            argv.append("--product-without-photos")
         return _ok(
             _run_script("photos.mjs", argv, project_dir=project_dir, timeout=_timeout_for("photos.mjs", args))
         )
@@ -1161,10 +1331,15 @@ def _handle_taste_icons(args: Dict[str, Any], **kwargs: Any) -> str:
             if not pages:
                 raise TasteError("action=scan needs pages: the html files whose diagrams/data-icon tags name icons")
             argv += [str(p) for p in (pages.split(",") if isinstance(pages, str) else pages)]
-        for key in ("set", "tag", "out"):
+        for key in ("set", "tag", "out", "base", "limit", "size", "tags", "profile"):
             argv += _flag(args, key)
+        argv += _extra_args(args)
         argv += _switch(args, "all")
         argv += _switch(args, "mark")
+        argv += _switch(args, "mask")
+        argv += _switch(args, "mono")
+        argv += _switch(args, "nocrop")
+        argv += _switch(args, "tile")
         return _ok(
             _run_script(
                 "icons.mjs", argv, project_dir=project_dir,
@@ -1269,7 +1444,13 @@ def register(ctx: Any, **kwargs: Any) -> None:
             ),
             "parameters": {
                 "type": "object",
-                "properties": {"project_dir": _PROJECT_DIR_PROP},
+                "properties": {
+                    "refresh": {
+                        "type": "boolean",
+                        "description": "re-probe Node and Chrome and rewrite the cache instead of using it",
+                    },
+                    "project_dir": _PROJECT_DIR_PROP,
+                },
                 "additionalProperties": False,
             },
         },
@@ -1341,6 +1522,9 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "mono": {"type": "boolean"},
                     "no_mono": {"type": "boolean"},
                     "history": {"type": "string", "description": "history json path (default .taste-skill/history.json)"},
+                    "kind": {"type": "string", "description": "alias of page for action=deal/css (start.mjs reads either)"},
+                    "no_record": {"type": "boolean", "description": "do not write the deal into the history file (--no-record)"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "project_dir": _PROJECT_DIR_PROP,
                 },
                 "required": ["action"],
@@ -1379,6 +1563,9 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "new_build": {"type": "boolean", "description": "mode=arm: start a new build even if one is open"},
                     "done_text": {"type": "string", "description": "mode=done: the user's own words to close the build"},
                     "quick": {"type": "boolean", "description": "mode=hook: quick checks"},
+                    "hook": {"type": "string", "enum": ["claude", "codex", "antigravity"],
+                             "description": "mode=hook: which agent host is calling (gate.mjs rejects anything else)"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "profile": {"type": "string", "description": "Chrome profile dir (inside the project or temp)"},
                     "project_dir": _PROJECT_DIR_PROP,
                     "timeout": {"type": "integer", "description": "seconds (default 900 for the gate)"},
@@ -1433,6 +1620,13 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "no_visuals": {"type": "boolean"},
                     "no_address": {"type": "boolean"},
                     "no_rhythm": {"type": "boolean"},
+                    "no_rhythm_expand": {"type": "boolean", "description": "do not expand a collapsed rhythm to the next width"},
+                    "narrow": {"type": "string", "description": "the 320px narrow pass width (default 320 whenever a phone width is checked, else off)"},
+                    "no_narrow": {"type": "boolean", "description": "skip the 320px narrow pass"},
+                    "probe": {"type": "string", "description": "debugging: a JS expression evaluated in the page after the first scroll pass"},
+                    "address_allow": {"type": "string", "description": "address pairs allowed on the page, \"a|b\""},
+                    "rhythm_widths": {"type": "string", "description": "the widths the vertical-rhythm check runs at (default 1440,768,390)"},
+                    "tiles_tol": {"type": "integer", "description": "how far (px) a section may sit off one or two screens (default 24)"},
                     "no_motion_hooks": {"type": "boolean"},
                     "no_tiles": {"type": "boolean"},
                     "extra_args": _EXTRA_ARGS_PROP,
@@ -1472,6 +1666,7 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "kind": {"type": "string", "description": "software|gaming|tech|product|service|place"},
                     "year": {"type": "integer", "description": "year the copyright line should carry"},
                     "json": {"type": "boolean"},
+                    "page": {"type": "string", "description": "kind of page (--page, the same switch as kind); copy-lint accepts either"},
                     "extra_args": _EXTRA_ARGS_PROP,
                     "project_dir": _PROJECT_DIR_PROP,
                 },
@@ -1537,6 +1732,12 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "action": {"type": "string", "enum": ["list", "pick", "index", "gallery", "publish", "shot", "perf"]},
                     "page": {"type": "string", "description": "tech|gaming|software"},
                     "slots": {"type": "string", "description": "pick: comma list e.g. hero,card,card"},
+                    "palettes": {"type": "string", "description": "gallery: a palettes json to render the gallery with"},
+                    "port": {"type": "integer", "description": "shot/perf: serve on this port"},
+                    "zoom": {"type": "string", "description": "shot: \"x,y,w,h\" to also save an enlarged crop"},
+                    "factor": {"type": "integer", "description": "shot: the zoom factor (default 3)"},
+                    "root": {"type": "string", "description": "serve: folder to serve (default: the skill folder)"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "palette": {"type": "string", "description": "light|dark|colour"},
                     "family": {"type": "string"},
                     "count": {"type": "integer"},
@@ -1602,6 +1803,10 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "json": {"type": "boolean"},
                     "out": {"type": "string"},
                     "only": {"type": "string"},
+                    "port": {"type": "integer", "description": "serve/shoot: the local port"},
+                    "profile": {"type": "string", "description": "shoot: the Chrome profile dir (inside the project or .taste-skill)"},
+                    "url": {"type": "string", "description": "shoot one other page of the skill, e.g. assets/moments/_demo/in-card.html"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "widths": {"type": "string"},
                     "states": {"type": "string"},
                     "probe": {"type": "string"},
@@ -1646,6 +1851,13 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "pictures": {"type": "integer", "description": "how many pictures the page carries in all (default 12)"},
                     "query": {"type": "string", "description": "search: words, e.g. 'yoga studio interior'"},
                     "ids": {"type": "string", "description": "fetch: frame ids, e.g. 326,m61713103"},
+                    "href": {"type": "string", "description": "credits: the credits page filename the footer links to (default credits.html)"},
+                    "subject": {"type": "string", "description": "search: the subject word the stand-in must show"},
+                    "page": {"type": "string", "description": "credits: the page whose credits to write (default: every .html in the folder)"},
+                    "no_recent": {"type": "boolean", "description": "do not consult or write the recent-photos history file"},
+                    "detail_only": {"type": "boolean", "description": "accepted and a no-op: detail frames are the default"},
+                    "product_without_photos": {"type": "boolean", "description": "a physical product with no photographs: stand-ins of the same kind of thing"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "out": {"type": "string", "description": "fetch/credits/search: output folder"},
                     "dir": {"type": "string", "description": "fetch: assets/img"},
                     "hero": {"type": "string"},
@@ -1697,6 +1909,16 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "names": {"type": "string", "description": "fetch: comma list (google-docs, slack, file:pdf2, ui:arrow-right)"},
                     "pages": {"type": "string", "description": "scan: comma list of html files"},
                     "set": {"type": "string", "description": "logos|si|file|ui"},
+                    "base": {"type": "string", "description": "the src path written into the markup (default assets/icons)"},
+                    "limit": {"type": "integer", "description": "fetch: stop after this many icons"},
+                    "size": {"type": "integer", "description": "the icon size in px (24 32 40 48 56 72; with --tile, the tile size)"},
+                    "tags": {"type": "boolean", "description": "list: include each entry's tags"},
+                    "profile": {"type": "string", "description": "measure: the Chrome profile dir"},
+                    "mask": {"type": "boolean", "description": "print the old <span class=\"ic-mask\"> form instead of the SVG"},
+                    "mono": {"type": "boolean", "description": "print a multi-colour mark in the text colour"},
+                    "nocrop": {"type": "boolean", "description": "do not trim the mark's padding"},
+                    "tile": {"type": "boolean", "description": "wrap every icon in an .ic-tile, reading --size as the tile size"},
+                    "extra_args": _EXTRA_ARGS_PROP,
                     "tag": {"type": "string", "description": "apps/list: tag filter, e.g. storage"},
                     "out": {"type": "string", "description": "fetch/scan: output folder, e.g. assets/icons"},
                     "all": {"type": "boolean", "description": "fetch: every curated icon"},

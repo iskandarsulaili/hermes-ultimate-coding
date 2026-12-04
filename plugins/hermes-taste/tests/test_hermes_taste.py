@@ -587,6 +587,257 @@ def case_missing_node_is_reported() -> str:
     return "reported by the resolver and by the tool"
 
 
+
+# ── this round: complete argument surface, ops hardening, status depth ──────
+def case_flag_coverage() -> str:
+    """Every flag the vendored CLIs accept is typed on the tool (or covered by a
+    named alias), and no strict parser is handed a flag it does not know.
+
+    The audit reads each script's own parser, so this cannot drift: adding a flag
+    upstream without a schema property fails here, not in a user session.
+    """
+    import importlib.util as _ilu
+
+    audit_path = REPO_DIR / "tools" / "taste_flag_audit.py"
+    spec = _ilu.spec_from_file_location("taste_flag_audit", audit_path)
+    audit = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+
+    props = audit.schema_props()
+    styles = audit.split_scripts()
+    problems = []
+    for tool, script in audit.TOOL_SCRIPT.items():
+        text = (audit.SCRIPTS / script).read_text(encoding="utf-8", errors="replace")
+        definite, doc = audit.accepted_flags(text, styles[script])
+        accepted = definite | doc
+        schema = props.get(tool, set())
+        aliases = {k.replace("_", "-"): v for k, v in audit.ALIASES.get(tool, {}).items()}
+        covered = schema | {t for targets in aliases.values() for t in targets}
+        covered |= audit.POSITIONAL.get(tool, set())
+        contract = doc if styles[script] == "parseargs" else accepted
+        missing = sorted((contract - covered) - audit.NOISE)
+        satisfied = {p for p in schema if p in accepted or (aliases.get(p, set()) & accepted)}
+        ignored = sorted(schema - satisfied)
+        if missing:
+            problems.append(f"{tool}: untyped flags {missing}")
+        if ignored and audit.PARSERS.get(script) == "strict":
+            problems.append(f"{tool}: dead flags on a strict parser {ignored}")
+    require(not problems, "; ".join(problems))
+    return f"{len(audit.TOOL_SCRIPT)} CLIs, 0 untyped, 0 strict-dead"
+
+
+def case_extra_args_on_every_tool() -> str:
+    runners = {"taste_start", "taste_gate", "taste_check", "taste_copy", "taste_perf",
+               "taste_effects", "taste_moments", "taste_photos", "taste_icons", "taste_shoot"}
+    missing = [
+        name for name, entry in _ctx().tools.items()
+        if name in runners and "extra_args" not in entry["schema"]["parameters"].get("properties", {})
+    ]
+    require(not missing, f"tools without extra_args: {missing}")
+    return f"{len(_ctx().tools)} tools"
+
+
+def case_new_flags_reach_argv() -> str:
+    """Wiring proof: every newly declared flag must reach the command line.
+
+    Runs the real handlers with _run_script replaced by a recorder, so what is
+    asserted is the argv the vendored CLI would be handed — no browser, no
+    network, no assumptions about the runner.
+    """
+    mod = _module()
+    seen: Dict[str, List[str]] = {}
+    real = mod._run_script
+
+    def recorder(script, argv, **kwargs):
+        seen[script] = [str(a) for a in argv]
+        return {"ok": True, "exit_code": 0, "script": script, "argv": list(argv), "output": "", "duration_ms": 0}
+
+    cases = [
+        ("taste_start", "start.mjs",
+         {"action": "types", "page": "place", "kind": "shop", "no_record": True},
+         ["--kind", "shop", "--no-record"]),
+        ("taste_gate", "gate.mjs", {"mode": "hook", "hook": "codex"}, ["--hook", "codex"]),
+        ("taste_check", "consistency.mjs",
+         {"target": "index.html", "narrow": "320", "no_narrow": True, "probe": "1",
+          "address_allow": "a|b", "rhythm_widths": "1440", "tiles_tol": 24, "no_rhythm_expand": True},
+         ["--narrow", "320", "--no-narrow", "--probe", "1", "--address-allow", "a|b",
+          "--rhythm-widths", "1440", "--tiles-tol", "24", "--no-rhythm-expand"]),
+        ("taste_copy", "copy-lint.mjs", {"files": "index.html", "page": "place"}, ["--page", "place"]),
+        ("taste_effects", "effects.mjs",
+         {"action": "shot", "url": "x", "out": "y", "port": 5250, "zoom": "1,2,3,4", "factor": 2},
+         ["--port", "5250", "--zoom", "1,2,3,4", "--factor", "2"]),
+        ("taste_moments", "moments.mjs",
+         {"action": "shoot", "out": "d", "port": 5721, "profile": "p", "url": "assets/x.html"},
+         ["--port", "5721", "--profile", "p", "--url", "assets/x.html"]),
+        ("taste_photos", "photos.mjs",
+         {"action": "pick", "trade": "cafe", "subject": "bar", "no_recent": True, "href": "c.html"},
+         ["--subject", "bar", "--href", "c.html", "--no-recent"]),
+        ("taste_icons", "icons.mjs",
+         {"action": "fetch", "names": "google-docs", "size": 32, "tile": True, "mono": True,
+          "nocrop": True, "mask": True, "tags": True, "limit": 3, "base": "assets/i"},
+         ["--size", "32", "--tile", "--mono", "--nocrop", "--mask", "--tags", "--limit", "3",
+          "--base", "assets/i"]),
+        ("taste_shoot", "shoot.mjs", {"url": "index.html", "no_tiles": True, "extra_args": ["--dark"]},
+         ["--no-tiles", "--dark"]),
+    ]
+    problems: List[str] = []
+    try:
+        mod._run_script = recorder  # type: ignore[assignment]
+        for tool, script, args, wanted in cases:
+            payload = dict(args)
+            payload.setdefault("project_dir", str(project()))
+            call(tool, payload)
+            argv = seen.get(script, [])
+            for token in wanted:
+                if token not in argv:
+                    problems.append(f"{tool}: {token!r} missing from {script} argv {argv}")
+    finally:
+        mod._run_script = real  # type: ignore[assignment]
+    require(not problems, "; ".join(problems))
+    return f"{len(cases)} tools wired"
+
+
+def case_copy_keeps_a_comma_path() -> str:
+    root = project({"a,b.html": CLEAN_PAGE})
+    payload = call("taste_copy", {"files": "a,b.html", "page": "place", "project_dir": str(root)})
+    require(payload.get("exit_code") in (0, 1), f"comma path was split or crashed: {payload.get('output')[:200]}")
+    require("a,b.html" in payload["output"], "the comma-named file was not the one linted")
+    return "single file"
+
+
+def case_gate_hook_enum() -> str:
+    payload = call("taste_gate", {"mode": "hook", "hook": "vim", "project_dir": str(project())})
+    require(payload.get("ok") is False, "an unknown hook host was accepted")
+    require("codex" in payload["error"], f"error does not name the allowed hosts: {payload['error']}")
+    return "rejected with the three hosts"
+
+
+def case_status_depth() -> str:
+    payload = call("taste_status", {"project_dir": str(project())})
+    require(payload.get("node_ready") is True, "node_ready missing/false")
+    require(payload.get("browser_ready") is True, "browser_ready missing/false")
+    kits = payload.get("kits") or {}
+    for name in ("effects", "moments", "photos", "icons"):
+        require(kits.get(name, {}).get("ok") is True, f"kit {name} not readable: {kits.get(name)}")
+        require(int(kits[name]["count"]) > 0, f"kit {name} reports 0 entries")
+    require(isinstance(payload.get("state_bytes"), int), "state_bytes missing")
+    require(payload.get("refreshed") is False, "status should not re-probe by default")
+    fresh = call("taste_status", {"refresh": True, "project_dir": str(project())})
+    require(fresh.get("refreshed") is True, "refresh flag not honoured")
+    return "kits " + ", ".join(f"{k}={v['count']}" for k, v in kits.items())
+
+
+def case_atomic_write_and_janitor() -> str:
+    mod = _module()
+    target = mod._state_dir() / "atomic-test.json"
+    require(mod._write_atomic(target, '{"a":1}'), "atomic write failed")
+    require(json.loads(target.read_text())["a"] == 1, "content not written")
+    require(not list(target.parent.glob("atomic-test.json.tmp*")), "temp file left behind")
+
+    stale = mod._state_dir() / "tmp" / "run-stale-test"
+    stale.mkdir(parents=True, exist_ok=True)
+    (stale / "Default").mkdir(exist_ok=True)
+    old = time.time() - 8 * 3600
+    os.utime(stale, (old, old))
+    removed = mod._prune_stale_profiles()
+    require(not stale.exists(), "a stale Chrome profile was not pruned")
+    return f"atomic + pruned {removed} profile(s)"
+
+
+
+def case_status_bar_and_counter_wiring() -> str:
+    """The pack's two integration surfaces must resolve taste_*.
+
+    A plugin whose toolset is missing from the status-bar prefix map shows no
+    indicator, and one missing from tools/plugin_usage.OUR_PLUGIN_TOOLSETS is
+    never counted — both are silent, so assert them.
+    """
+    import importlib.util as _ilu
+
+    tps_path = REPO_DIR / "plugins" / "hermes-tps" / "__init__.py"
+    spec = _ilu.spec_from_file_location("hermes_tps_under_test", tps_path)
+    tps = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(tps)
+    for name in ("taste_status", "taste_check", "taste_gate"):
+        require(tps._toolset_for_function(name) == "taste", f"tps does not map {name} to taste")
+    require(tps._TOOLSET_EMOJI.get("taste"), "tps has no emoji for taste")
+    require(tps._TOOLSET_LABEL.get("taste"), "tps has no label for taste")
+
+    usage_path = REPO_DIR / "tools" / "plugin_usage.py"
+    spec2 = _ilu.spec_from_file_location("plugin_usage_under_test", usage_path)
+    usage = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(usage)
+    require("taste" in usage.OUR_PLUGIN_TOOLSETS, "plugin_usage does not count the taste toolset")
+    require("taste" in usage.PLUGIN_TOOLSET_EMOJI, "plugin_usage has no emoji for taste")
+    require("taste" in usage.PLUGIN_TOOLSET_LABEL, "plugin_usage has no label for taste")
+    require("rea" in usage.OUR_PLUGIN_TOOLSETS, "the rea toolset is missing from the counter set again")
+    return "tps + plugin_usage resolve taste"
+
+
+
+def case_handler_schema_agreement() -> str:
+    """Every argument a handler reads is declared, and every declared argument
+    is read. A live session caught the first half of this the hard way: the
+    status handler read `refresh` while the schema (additionalProperties:false)
+    rejected it, so the tool silently ignored the request.
+
+    Found by walking the handler AST for args.get("k") / args["k"], so it
+    covers a new parameter the moment it is written, not when someone notices.
+    """
+    import ast as _ast
+    import inspect as _inspect
+
+    ctx = _ctx()
+    problems = []
+    for name, entry in ctx.tools.items():
+        handler = entry["handler"]
+        props = set(entry["schema"]["parameters"].get("properties", {}))
+        try:
+            tree = _ast.parse(_inspect.getsource(handler))
+        except (OSError, TypeError):
+            continue
+        read = set()
+        for node in _ast.walk(tree):
+            # only `args.get("k")` / `args["k"]` — a .get() on any other dict is
+            # reading a payload the handler built, not the caller's arguments
+            if (
+                isinstance(node, _ast.Call)
+                and isinstance(node.func, _ast.Attribute)
+                and node.func.attr == "get"
+                and isinstance(node.func.value, _ast.Name)
+                and node.func.value.id == "args"
+                and node.args
+                and isinstance(node.args[0], _ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                read.add(node.args[0].value)
+            elif isinstance(node, _ast.Subscript) and isinstance(node.value, _ast.Name) and node.value.id == "args":
+                sl = node.slice
+                if isinstance(sl, _ast.Constant) and isinstance(sl.value, str):
+                    read.add(sl.value)
+        # Keys the runner consumes through helpers (_project_dir, _timeout_for,
+        # _extra_args) and synonyms the handlers accept on purpose.
+        RUNNER_KEYS = {"project_dir", "timeout", "extra_args"}
+        ALLOWED_ALIASES = {
+            "taste_check": {"page"}, "taste_perf": {"page"}, "taste_copy": {"target"},
+            "taste_photos": {"target", "words"}, "taste_icons": {"files", "ids"},
+            "taste_shoot": {"target"}, "taste_moments": {"page_file"},
+        }
+        undeclared = sorted(read - props - RUNNER_KEYS - ALLOWED_ALIASES.get(name, set()))
+        unread = sorted(p for p in props if p not in read and p not in RUNNER_KEYS)
+        # An unread property is acceptable only when it is forwarded generically
+        # (a loop over key names) — those tools list their keys as literals, so
+        # treat a handler that mentions the name anywhere as reading it.
+        source = _inspect.getsource(handler)
+        unread = [p for p in unread if f'"{p}"' not in source and f"'{p}'" not in source]
+        if undeclared:
+            problems.append(f"{name}: handler reads undeclared {undeclared}")
+        if unread:
+            problems.append(f"{name}: schema declares but handler ignores {unread}")
+    require(not problems, "; ".join(problems))
+    return f"{len(ctx.tools)} tools agree"
+
+
 # ── main ────────────────────────────────────────────────────────────────────
 def main() -> int:
     global VERBOSE, FAST
@@ -626,6 +877,17 @@ def main() -> int:
     check("consistency.mjs flags a bad page", case_consistency_flags_a_bad_page)
     check("gate.mjs arm → run → done", case_gate_arm_run_close)
     check("perf.mjs measures", case_perf_runs)
+
+    print("\ncompleteness (this round)")
+    check("flag coverage: every CLI flag is typed", case_flag_coverage)
+    check("extra_args on every tool", case_extra_args_on_every_tool)
+    check("new flags reach the CLI argv", case_new_flags_reach_argv)
+    check("a comma in a path is not a list", case_copy_keeps_a_comma_path)
+    check("gate hook host is validated", case_gate_hook_enum)
+    check("status reports kits + readiness", case_status_depth)
+    check("atomic writes + profile janitor", case_atomic_write_and_janitor)
+    check("status bar + counter wiring", case_status_bar_and_counter_wiring)
+    check("handler reads == schema declares", case_handler_schema_agreement)
 
     print("\nfailure paths")
     check("honest errors", case_errors_are_honest)

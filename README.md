@@ -602,13 +602,13 @@ hermes plugins enable hermes-taste      # then: /taste status
 | `taste_guide` | Read SKILL.md or any of the 22 references (`layout-v4`, `copy`, `sections`, `photos`, `moments`, `perf`, `gate`, …) — the rules the build is judged by. |
 | `taste_start` | Deal three palettes + three type pairings for a page kind/trade, then print the Google Fonts link, stylesheet links and `:root` block for the pair you take. |
 | `taste_gate` | Arm a build, run the checks, read its state, or close it with the user's words. Exit 1 = the page may not be called finished. |
-| `taste_check` | The real-browser reviewer: layout, containment, text, nav, hover, motion, images, forms, a11y — FAIL/WARN per screen at 1440/1024/820/768/390. |
+| `taste_check` | The real-browser reviewer: layout, containment, text, nav, hover, motion, images, forms, a11y — FAIL/WARN per screen. `widths`, `narrow`/`no_narrow`, `stops`, `probe`, `address_allow`, `rhythm_widths`, `tiles_tol` and the `no_*` module switches are all reachable. |
 | `taste_copy` | Copy linter: chatbot residue, leftover placeholders, the old slop words, stock phrases, a device used as a tic. |
 | `taste_perf` | Bytes by type, requests, fonts, images, WebGL contexts, long tasks, FCP/LCP, layout shift against the budget in `references/perf.md`. |
 | `taste_effects` | List / deal / index / gallery the shader and pattern effect kit (tech, gaming and software pages only). |
 | `taste_moments` | List / deal / audit the scroll and entrance moments, respecting the 4-live-WebGL budget. |
-| `taste_photos` | 413 vetted photographs by trade, plus a live Wikimedia search for stand-ins, fetch into the site, and the one footer credit line. |
-| `taste_icons` | Real brand / file-type / UI icons (Gil Barbara CC0, Simple Icons CC0, vscode-icons MIT, Lucide ISC) written into the site as SVGs with credits. |
+| `taste_photos` | 413 vetted photographs by trade, a live Wikimedia search for stand-ins (`subject`, `place`, `tone`), fetch into the site, and the one footer credit line (`href`, `page`). |
+| `taste_icons` | Real brand / file-type / UI icons (Gil Barbara CC0, Simple Icons CC0, vscode-icons MIT, Lucide ISC) written into the site as SVGs with credits; `size`, `tile`, `mono`, `nocrop`, `mask`, `base`, `limit`, `tags`. |
 | `taste_shoot` | Full-page screenshot plus one tile per section at desktop and phone width, so the page can be looked at instead of inferred. |
 
 **Two host preconditions, both real.** Node 22+ (the scripts need global `WebSocket`/`fetch`), and
@@ -926,7 +926,9 @@ python3 claude-code/test_lsp.py                                  # LSP suite
 python3 claude-code/test_bridge.py                               # MCP bridge suite (34 checks)
 python3 tools/plugin_usage.py                                    # activity tracking
 hermes plugins validate plugins/hermes-taste                     # manifest + declared-tool gate
-python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (20 checks, real Chrome)
+python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (29 checks, real Chrome)
+python3 tools/taste_flag_audit.py                                 # every CLI flag must be typed (drift gate)
+python3 tools/taste_benchmark.py --browser                        # per-tool cold/warm timings
 ```
 
 ### Known limits (deliberate, not defects)

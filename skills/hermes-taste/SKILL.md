@@ -50,6 +50,26 @@ github.com/leonxlnx/taste-skill, MIT).
 * **A waivable false positive goes in `.taste-skill/waivers.json`** with a reason (max 5, never
   `kit-edited`/`checker-gaming`) — never by editing the vendored kit, and never by hiding the page.
 
+## Flags worth reaching for (all typed; `extra_args` reaches the rest)
+
+| need | tool + flag |
+|---|---|
+| review one screen fast | `taste_check` `widths="1440"`, `quick=True`, `stops=True` |
+| check a phone breakpoint without the 320 pass | `taste_check` `no_narrow=True` (or `narrow="360"`) |
+| allow a street address the checker flags | `taste_check` `address_allow="Rua da Ribeira|Porto"` |
+| debug a section in the page | `taste_check` `probe="document.querySelectorAll('section').length"` |
+| copy a stand-in photograph that shows the subject | `taste_photos` `action="search"` + `subject`, `place`, `tone` |
+| credit line pointing at your own page | `taste_photos` `action="credits"` `href="credits.html"`, `page="index.html"` |
+| a mono/tiled icon block | `taste_icons` `size=32`, `tile=True`, `mono=True` |
+| effects gallery rebuilt from another palette set | `taste_effects` `action="gallery"` `palettes="<file>"` |
+| screenshot one effect at a zoom crop | `taste_effects` `action="shot"` `zoom="x,y,w,h"`, `factor=3` |
+| shoot the moments sheet on another port/profile | `taste_moments` `action="shoot"` `port`, `profile`, `url` |
+| a hook decision for Codex or Antigravity | `taste_gate` `mode="hook"` `hook="codex"` |
+| deal without writing history | `taste_start` `no_record=True` |
+
+Anything not listed is still reachable: pass `extra_args=["--flag", "value"]` and it lands verbatim on
+the vendored CLI. `tools/taste_flag_audit.py` proves nothing is missing.
+
 ## Failure modes seen in practice
 
 | Symptom | Cause |
@@ -58,6 +78,8 @@ github.com/leonxlnx/taste-skill, MIT).
 | `GATE: ERROR … consistency.mjs gave no report` | the gate's child checkers got no browser; fix the browser first, the gate is not judging the page |
 | `serve` action refused | those actions block forever by design; `taste_check`/`taste_shoot` start their own server |
 | check passes but the page looks wrong | the checker is a proxy, not a designer: read the tiles from `taste_shoot` |
+| `GATE: SETUP` | the gate cannot check that target (not a local page). Arm the right one; nothing was judged |
+| `taste_status` says `browser_ready: false` | only the browser tools are affected: deal, lint, photos, icons and moments still work |
 | `could not read a pairing id` | ids come from `deal`/`types`; never invent one |
 
 Project state (build marker, history, crops, tiles) lives in `<project>/.taste-skill/` — pass
