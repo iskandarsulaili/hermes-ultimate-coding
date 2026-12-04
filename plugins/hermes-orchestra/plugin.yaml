@@ -3,3 +3,19 @@ version: 1.0.0
 description: "Combined spec-driven development (OpenSpec) + version-controlled issue tracking (Beads). Artifact DAGs auto-create tracked issues, validation gates transitions, multi-agent claims/leases coordinate work."
 author: Hermes Agent
 license: MIT
+
+provides_tools:
+  - orchestra_init
+  - orchestra_propose
+  - orchestra_plan
+  - orchestra_track
+  - orchestra_ready
+  - orchestra_claim
+  - orchestra_heartbeat
+  - orchestra_update
+  - orchestra_validate
+  - orchestra_status
+  - orchestra_sync
+  - orchestra_archive
+provides_hooks: []
+provides_middleware: []

@@ -5,3 +5,16 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - cross_memory_status
+  - cross_memory_search
+  - cross_memory_claude_list
+  - cross_memory_claude_read
+  - cross_memory_claude_write
+  - cross_memory_hermes_list
+  - cross_memory_hermes_add
+  - cross_memory_sync
+  - cross_memory_forget
+provides_hooks: []
+provides_middleware: []

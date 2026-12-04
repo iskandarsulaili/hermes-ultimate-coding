@@ -3,3 +3,15 @@ version: 1.0.0
 description: "Advanced code analysis via CodeGraphContext. Deterministic code relationships, dead code detection, complexity analysis, Spring/Java framework introspection, call chain tracing, and Cypher graph queries. Auto-installs via pip."
 author: Hermes Agent
 license: MIT
+
+provides_tools:
+  - cgc_analyze
+  - cgc_dead_code
+  - cgc_complexity
+  - cgc_top_complex
+  - cgc_call_chain
+  - cgc_module_deps
+  - cgc_spring
+  - cgc_cypher
+provides_hooks: []
+provides_middleware: []

@@ -43,6 +43,16 @@ if _shared_dir not in sys.path:
 
 from _shared.deps import DepSpec, ensure_deps
 
+# ── one project resolver for every code-intelligence tool (see _shared/project.py)
+try:
+    from _shared.project import resolve_project, ProjectResolutionError
+except ImportError:  # degraded, never fatal
+    ProjectResolutionError = ValueError  # type: ignore[assignment,misc]
+
+    def resolve_project(named=None, **kw):  # type: ignore[misc]
+        return os.path.abspath(named or os.getcwd())
+
+
 logger = logging.getLogger("hermes-graphify")
 
 # Supervised subprocess helpers (own process group + whole-tree kill), so the
@@ -1313,12 +1323,14 @@ def _resolve_graph_path(repo: str) -> str:
     if not repo or repo.strip() == "":
         if _DEFAULT_GRAPH_PATH:
             return _DEFAULT_GRAPH_PATH
-        # Use runtime cwd so cd mid-session is respected
-        cwd = os.getcwd()
-        cwd_graph = os.path.join(cwd, "graphify-out", "graph.json")
-        if os.path.exists(cwd_graph):
-            return cwd_graph
-        return os.path.join(cwd, "graphify-out", "graph.json")
+        # project_dir/repo -> env -> git root of cwd -> cwd. The old bare cwd
+        # default built a graph of the Hermes home in a gateway session (160k+
+        # files, minutes of work, the wrong tree); a home is refused now.
+        try:
+            project = resolve_project(None, env_keys=("HERMES_GRAPHIFY_PROJECT", "HERMES_PROJECT_DIR"))
+        except ProjectResolutionError:
+            raise
+        cwd = project
 
     repo = repo.strip()
     p = Path(repo)
@@ -1978,9 +1990,10 @@ def register(ctx: Any) -> Dict[str, Any]:
     ctx.register_tool(        name="graphify_query",        toolset="graphify",        schema={
             "name": "graphify_query",
         "description": (
-            "CRITICAL: When the user asks HOW something works, HOW things connect, or the architecture — use this. "            "Returns structured dependency relationships (nodes + edges) showing call chains, imports, and subsystems. "            "REPLACES: manually reading 5-20 files to trace connections — this returns the full graph in one call. "            "Saves ~90% of tokens vs read_file for architecture questions. "            "BEST FOR: 'how does auth work?', 'what connects X to Y?', 'show me the module structure'. "            "DO NOT grep/search_files for architecture — use this instead. It auto-builds graph on first use."        ),
+            "Architecture and connectivity questions ('how does X connect to Y', 'what is the module structure'). NOT for an exact identifier (use codegraph_search) and NOT for 'find code like this' (use semble_search). Pass project_dir: a bare call would build a graph of the Hermes home. "            "Returns structured dependency relationships (nodes + edges) showing call chains, imports, and subsystems. "            "REPLACES: manually reading 5-20 files to trace connections — this returns the full graph in one call. "            "Saves ~90% of tokens vs read_file for architecture questions. "            "BEST FOR: 'how does auth work?', 'what connects X to Y?', 'show me the module structure'. "            "DO NOT grep/search_files for architecture — use this instead. It auto-builds graph on first use."        ),
         "parameters": {
-            "type": "object",            "properties": {                "question": {                    "type": "string",                    "description": "Natural language question or keyword search (e.g. 'how does auth work?', 'database connection flow').",                },                "repo": {                    "type": "string",                    "description": "Project directory containing graphify-out/graph.json. Defaults to HERMES_GRAPHIFY_GRAPH env or cwd.",                },                "depth": {                    "type": "integer",                    "description": "Traversal depth (1-6, default: 3). Higher = more context, more tokens.",                    "default": _DEFAULT_QUERY_DEPTH,                },                "token_budget": {                    "type": "integer",                    "description": "Max output tokens (default: 2000).",                    "default": _DEFAULT_TOKEN_BUDGET,                },            },            "required": ["question"],        },        },
+            "type": "object",            "properties": {                "question": {                    "type": "string",                    "description": "Natural language question or keyword search (e.g. 'how does auth work?', 'database connection flow').",                },                "repo": {                    "type": "string",                    "description": "Project directory containing graphify-out/graph.json. Defaults to HERMES_GRAPHIFY_PROJECT / HERMES_PROJECT_DIR, the git root of the cwd, then the cwd.",                },
+                "project_dir": {                    "type": "string",                    "description": "Same as repo (shared name across the code-search tools).",                },                "depth": {                    "type": "integer",                    "description": "Traversal depth (1-6, default: 3). Higher = more context, more tokens.",                    "default": _DEFAULT_QUERY_DEPTH,                },                "token_budget": {                    "type": "integer",                    "description": "Max output tokens (default: 2000).",                    "default": _DEFAULT_TOKEN_BUDGET,                },            },            "required": ["question"],        },        },
         handler=_handle_graphify_query,    )
     ctx.register_tool(        name="graphify_path",        toolset="graphify",        schema={
             "name": "graphify_path",

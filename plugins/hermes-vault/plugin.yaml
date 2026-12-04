@@ -5,3 +5,13 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - vault_search
+  - vault_get
+  - vault_multi_get
+  - vault_reindex
+  - vault_status
+  - vault_standup
+provides_hooks: []
+provides_middleware: []

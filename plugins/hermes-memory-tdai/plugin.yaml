@@ -5,3 +5,16 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - tdai_status
+  - tdai_recall
+  - tdai_capture
+  - tdai_search
+  - tdai_conversations
+  - tdai_scenarios
+  - tdai_read_scenario
+  - tdai_core
+  - tdai_write_core
+provides_hooks: []
+provides_middleware: []

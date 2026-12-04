@@ -3,3 +3,15 @@ version: 1.0.0
 description: "Code intelligence via CodeGraph (colbymchenry/codegraph). Deterministic AST-based code knowledge graph for Hermes — search symbols, trace callers/callees, analyze impact radius, explore code structure. Auto-installs via npx."
 author: Hermes Agent
 license: MIT
+
+provides_tools:
+  - codegraph_search
+  - codegraph_callers
+  - codegraph_callees
+  - codegraph_impact
+  - codegraph_explore
+  - codegraph_status
+  - codegraph_files
+  - codegraph_node
+provides_hooks: []
+provides_middleware: []

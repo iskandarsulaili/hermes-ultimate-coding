@@ -5,3 +5,20 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - graphify_query
+  - graphify_path
+  - graphify_explain
+  - graphify_god_nodes
+  - graphify_stats
+  - graphify_cancel
+  - graphify_find
+  - graphify_community
+provides_hooks:
+  - on_session_start
+  - on_session_reset
+  - on_session_end
+  - pre_llm_call
+  - post_tool_call
+provides_middleware: []

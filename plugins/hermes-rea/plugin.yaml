@@ -5,3 +5,61 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - rea_status
+  - rea_engines
+  - rea_commands
+  - rea_run
+  - rea_doctor
+  - rea_providers
+  - rea_capabilities
+  - rea_adb_devices
+  - rea_adb_inspect
+  - rea_adb_logcat
+  - rea_adb_screen
+  - rea_adb_bugreport
+  - rea_adb_app
+  - rea_adb_transfer
+  - rea_apk
+  - rea_js_analyze
+  - rea_js_compare
+  - rea_js_recover
+  - rea_artifact
+  - rea_compare
+  - rea_crash
+  - rea_native
+  - rea_process_capture
+  - rea_evidence
+  - rea_firmware
+  - rea_sqlite
+  - rea_binary_meta
+  - rea_web
+  - rea_mobile_audit
+  - rea_verify_deploy
+  - rea_mcp_setup
+  - rea_mcp_status
+  - rea_adb_packages
+  - rea_adb_processes
+  - rea_adb_services
+  - rea_adb_features
+  - rea_adb_directory
+  - rea_adb_setting
+  - rea_frida_devices
+  - rea_dart_flutter
+  - rea_dart_aot
+  - rea_wasm
+  - rea_evm
+  - rea_pcap
+  - rea_packets
+  - rea_signals
+  - rea_gdb
+  - rea_rizin
+  - rea_objdump
+  - rea_frida_instrument
+  - rea_screenshot_compare
+  - rea_process_compare
+  - rea_apktool_client
+  - rea_jadx_client
+provides_hooks: []
+provides_middleware: []

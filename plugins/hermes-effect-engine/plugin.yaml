@@ -5,3 +5,11 @@ author: Hermes Agent
 license: MIT
 homepage: https://github.com/NousResearch/hermes-agent
 tags: [effect, functional, typed-errors, di, schema-validation, structured-concurrency]
+
+provides_tools:
+  - effect_inspect
+  - effect_run
+  - effect_scope
+  - effect_service
+provides_hooks: []
+provides_middleware: []

@@ -1899,7 +1899,7 @@ def register(ctx: Any) -> None:
         toolset="lsp",
         schema={
             "name": "lsp_diagnostics",
-            "description": "Get real-time diagnostics (errors, warnings) for a file from the language server. Use after every edit to self-correct before the user sees broken code.",
+            "description": "Compiler truth for ONE file from its language server (errors, warnings). Use after every edit to self-correct. NOT for repo-wide symbol questions (codegraph_search) or how modules connect (graphify_query).",
             "parameters": {
                 "type": "object",
                 "properties": {

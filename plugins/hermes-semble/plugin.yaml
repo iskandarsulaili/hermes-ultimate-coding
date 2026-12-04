@@ -5,3 +5,16 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - semble_search
+  - semble_find_related
+  - semble_stats
+  - semble_reindex
+  - semble_status
+provides_hooks:
+  - on_session_start
+  - on_session_reset
+  - post_tool_call
+  - on_session_end
+provides_middleware: []

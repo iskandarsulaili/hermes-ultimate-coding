@@ -5,3 +5,12 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - dev_tool_search
+  - anchored_status
+provides_hooks:
+  - on_session_start
+  - on_session_end
+provides_middleware:
+  - llm_request

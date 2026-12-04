@@ -3,3 +3,13 @@ version: 1.0.0
 description: "Stealth browser automation via CloakBrowser — fingerprint rotation, proxy support, humanized interaction. No Docker."
 author: Hermes Agent
 license: MIT
+
+provides_tools:
+  - cloakbrowser_launch
+  - cloakbrowser_navigate
+  - cloakbrowser_screenshot
+  - cloakbrowser_html
+  - cloakbrowser_close
+  - cloakbrowser_status
+provides_hooks: []
+provides_middleware: []

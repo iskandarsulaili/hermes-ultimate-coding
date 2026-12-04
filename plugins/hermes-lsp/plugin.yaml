@@ -5,3 +5,14 @@ author: Hermes Agent
 license: MIT
 homepage: https://github.com/NousResearch/hermes-agent
 tags: [lsp, code-intelligence, diagnostics, completions, code-quality]
+
+provides_tools:
+  - lsp_diagnostics
+  - lsp_completions
+  - lsp_hover
+  - lsp_definition
+  - lsp_auto_fix
+  - lsp_servers
+  - lsp_verify
+provides_hooks: []
+provides_middleware: []

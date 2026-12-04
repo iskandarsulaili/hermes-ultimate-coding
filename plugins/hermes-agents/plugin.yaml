@@ -5,3 +5,14 @@ author: "Nous Research"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - agents_list
+  - agents_get
+  - agents_delegate
+  - agents_skills
+  - agents_get_skill
+  - agents_update
+  - agents_status
+provides_hooks: []
+provides_middleware: []

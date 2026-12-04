@@ -3,3 +3,11 @@ version: 1.0.0
 description: "Metasearch engine — query 170+ search providers through a single native plugin. No Docker. Privacy-first."
 author: Hermes Agent
 license: MIT
+
+provides_tools:
+  - searxng_query
+  - searxng_engines
+  - searxng_categories
+  - searxng_status
+provides_hooks: []
+provides_middleware: []

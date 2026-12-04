@@ -47,6 +47,16 @@ if _shared_dir not in sys.path:
 
 from _shared.deps import DepSpec, ensure_deps
 
+# ── one project resolver for every code-intelligence tool (see _shared/project.py)
+try:
+    from _shared.project import resolve_project, ProjectResolutionError
+except ImportError:  # degraded, never fatal
+    ProjectResolutionError = ValueError  # type: ignore[assignment,misc]
+
+    def resolve_project(named=None, **kw):  # type: ignore[misc]
+        return os.path.abspath(named or os.getcwd())
+
+
 logger = logging.getLogger("hermes-semble")
 
 # ---------------------------------------------------------------------------
@@ -870,16 +880,16 @@ def _tool_is_writing(tool_name: str, args: dict | None) -> bool:
 
 
 def _resolve_repo(repo: str) -> str:
-    """Resolve ``repo`` parameter: if empty, use runtime cwd.
+    """Resolve the project: `project_dir`/`repo` -> env -> git root -> cwd.
 
-    Uses os.getcwd() at runtime so it follows directory changes mid-session.
+    The old fallback was a bare ``os.getcwd()``, which in a gateway session is
+    the Hermes home: semble then refused it (160k files) and the caller read that
+    as "semble is broken/idle". A home directory is now an actionable error.
     """
-    if not repo or repo.strip() == "":
-        try:
-            return os.getcwd()
-        except FileNotFoundError:
-            return os.path.expanduser("~")
-    return repo.strip()
+    try:
+        return resolve_project(repo or None, env_keys=("HERMES_SEMBLE_REPO", "HERMES_PROJECT_DIR"))
+    except ProjectResolutionError:
+        raise
 
 
 # =============================================================================
@@ -893,7 +903,7 @@ def _handle_semble_search(args: dict, **kwargs: Any) -> str:
         return json.dumps({"success": False, "error": _engine.import_error()})
 
     query = (args.get("query", "") or "").strip()
-    repo = _resolve_repo(args.get("repo", ""))
+    repo = _resolve_repo(args.get("project_dir") or args.get("repo", ""))
     top_k = max(1, min(args.get("top_k", _DEFAULT_TOP_K), 50))
     max_snippet_lines = args.get("max_snippet_lines", _DEFAULT_MAX_SNIPPET_LINES)
     if max_snippet_lines is not None and max_snippet_lines < 0:
@@ -932,7 +942,7 @@ def _handle_semble_find_related(args: dict, **kwargs: Any) -> str:
     line = args.get("line", 0)
     if line < 0:
         line = 0
-    repo = _resolve_repo(args.get("repo", ""))
+    repo = _resolve_repo(args.get("project_dir") or args.get("repo", ""))
     top_k = max(1, min(args.get("top_k", _DEFAULT_TOP_K), 50))
     max_snippet_lines = args.get("max_snippet_lines", _DEFAULT_MAX_SNIPPET_LINES)
     if max_snippet_lines is not None and max_snippet_lines < 0:
@@ -965,7 +975,7 @@ def _handle_semble_stats(args: dict, **kwargs: Any) -> str:
     if not _engine.available():
         return json.dumps({"success": False, "error": _engine.import_error()})
 
-    repo = _resolve_repo(args.get("repo", ""))
+    repo = _resolve_repo(args.get("project_dir") or args.get("repo", ""))
 
     try:
         stats = _engine.stats(repo)
@@ -983,7 +993,7 @@ def _handle_semble_reindex(args: dict, **kwargs: Any) -> str:
     if not _engine.available():
         return json.dumps({"success": False, "error": _engine.import_error()})
 
-    repo = _resolve_repo(args.get("repo", ""))
+    repo = _resolve_repo(args.get("project_dir") or args.get("repo", ""))
 
     try:
         stats = _engine.reindex(repo)
@@ -1106,6 +1116,8 @@ def register(ctx: Any) -> Dict[str, Any]:
             '\n  Semble (this tool): conceptual questions, unknown filenames, natural-language queries, '
             '\n    finding implementations, exploring unfamiliar code \u2014 "how does auth work?", "find UserService", '
             '\n    "show rate limiting logic". Saves ~98% tokens vs grep+read.'
+            '\n  codegraph_search: an EXACT identifier (function/class name) \u2014 deterministic AST index, no index build.'
+            '\n  graphify_query: how things connect / architecture \u2014 whole-repo graph, not similarity.'
             '\n  grep/terminal: exact patterns, regex, error messages, log grepping, counting occurrences, '
             '\n    TODO/FIXME lists, specific IP/URL patterns \u2014 "grep -rn DEBUG_LOG src/", '
             '\n    "grep for validate_token callers". Use git grep for committed code.'
@@ -1114,6 +1126,10 @@ def register(ctx: Any) -> Dict[str, Any]:
         "parameters": {
             "type": "object",
             "properties": {
+                "project_dir": {
+                    "type": "string",
+                    "description": "Repository to search (alias: repo). Defaults to HERMES_SEMBLE_REPO, the git root of the cwd, then the cwd. A home directory is refused.",
+                },
                 "query": {
                     "type": "string",
                     "description": "Natural language or code query (e.g. 'How is authentication handled?' or 'UserService.createUser').",

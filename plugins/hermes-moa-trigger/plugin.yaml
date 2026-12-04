@@ -5,3 +5,9 @@ author: "Iskandar Sulaili"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
+provides_tools:
+  - planning_trigger
+provides_hooks: []
+provides_middleware:
+  - tool_execution

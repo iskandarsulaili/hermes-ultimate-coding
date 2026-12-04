@@ -27,6 +27,21 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# ── shared project resolution (one concept, one name, one default) ───────────
+_shared_dir = str(Path(__file__).resolve().parent.parent)
+if _shared_dir not in sys.path:
+    sys.path.insert(0, _shared_dir)
+try:
+    from _shared.project import resolve_project, ProjectResolutionError
+except ImportError:  # degraded, never fatal
+    ProjectResolutionError = ValueError  # type: ignore[assignment,misc]
+
+    def resolve_project(named=None, **kw):  # type: ignore[misc]
+        import os as _os
+        return _os.path.abspath(named or _os.getcwd())
+
+
+
 # ── Config (env overridable) ─────────────────────────────────────────
 def _env_int(key: str, default: int) -> int:
     """Coerce an env var to int, falling back to default on garbage. Never raises."""
@@ -139,8 +154,18 @@ def _ensure_installed() -> Optional[str]:
 
 
 def _ensure_project(path: str) -> str:
-    """Resolve project path and ensure it's initialized + indexed."""
-    proj_path = os.path.abspath(path or os.getcwd())
+    """Resolve project path and ensure it's initialized + indexed.
+
+    `project_dir` (shared name) or the legacy `project`, then
+    HERMES_CODEGRAPH_PROJECT / HERMES_PROJECT_DIR, then the git root of the cwd.
+    Never silently the Hermes home: that is what made every plainly-worded call
+    report "not initialized" and pushed the caller back to grep.
+    """
+    try:
+        proj_path = resolve_project(path or None, env_keys=("HERMES_CODEGRAPH_PROJECT", "HERMES_PROJECT_DIR"))
+    except ProjectResolutionError as exc:
+        logger.warning("codegraph: %s", exc)
+        return ""
 
     with _lock:
         if proj_path in _initialized:
@@ -386,12 +411,13 @@ def register(ctx) -> Dict[str, Any]:
         toolset="codegraph",
         schema={
             "name": "codegraph_search",
-            "description": "Full-text search for symbols, files, and identifiers in the codebase using CodeGraph's deterministic AST index. Faster and more precise than grep. Returns matching symbols with file paths and line numbers.",
+            "description": "Exact-symbol search over CodeGraph's deterministic AST index (functions, classes, identifiers) with file paths and line numbers. NOT for concepts or unknown names (use semble_search) and NOT for how modules connect (use graphify_path / graphify_query). Pass project_dir: a gateway session's cwd is the Hermes home, not your repo.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Search query (symbol name, identifier, or keyword)"},
-                    "project": {"type": "string", "description": "Project directory path (default: cwd)"},
+                    "project": {"type": "string", "description": "Project directory path (default: HERMES_CODEGRAPH_PROJECT, git root of cwd, then cwd)"},
+                    "project_dir": {"type": "string", "description": "Same as project (shared name across the code-search tools)"},
                 },
                 "required": ["query"],
             },

@@ -5,6 +5,7 @@ author: "Hermes Agent"
 license: "MIT"
 type: "plugin"
 entry: "__init__.py"
+
 provides_tools:
   - dsh_status
   - dsh_bootstrap
@@ -13,3 +14,5 @@ provides_tools:
   - dsh_session_events
   - dsh_session_export
   - dsh_lineage
+provides_hooks: []
+provides_middleware: []

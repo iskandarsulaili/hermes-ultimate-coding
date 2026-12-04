@@ -10,6 +10,7 @@ entry: "__init__.py"
 # diffs these against what register() actually registers, so a tool that is
 # added to __init__.py and forgotten here fails validation instead of shipping
 # invisible.
+
 provides_tools:
   - taste_status
   - taste_guide
