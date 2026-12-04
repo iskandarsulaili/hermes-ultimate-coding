@@ -147,8 +147,11 @@ page has not changed — the expensive path only runs on a new FAIL to judge.
 - [x] suite: full run all green (see below), including the real-Chrome cases
 - [x] `hermes plugins validate` passes (`provides_tools` declares all 12)
 - [x] installed copy identical to the repo (`diff -rq`), `survive.sh --check` in sync
-- [x] live agent session calls taste tools — **after a gateway reload** (F10): a session opened before the
-      reload serves the module the gateway imported at enable time
+- [x] live agent session calls taste tools — **after a gateway reload** (F10). Confirmed live: a fresh
+      session received the NEW payload (`ok`, `node_ready`, `browser_ready`, `ready_without_browser`,
+      `refreshed: true`, `state_bytes`, `node`, `chrome.mode`) and a second call exercised a new flag
+      end to end. A session opened BEFORE the reload kept the pre-edit schema — that is F10, and the
+      reload is the fix, not a plugin change
 - [x] commit + push
 
 Final suite: `29 passed, 0 skipped, 0 failed` (fast mode `26 passed, 3 skipped`)

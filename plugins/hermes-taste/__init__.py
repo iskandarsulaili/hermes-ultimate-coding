@@ -1912,7 +1912,7 @@ def register(ctx: Any, **kwargs: Any) -> None:
                     "base": {"type": "string", "description": "the src path written into the markup (default assets/icons)"},
                     "limit": {"type": "integer", "description": "fetch: stop after this many icons"},
                     "size": {"type": "integer", "description": "the icon size in px (24 32 40 48 56 72; with --tile, the tile size)"},
-                    "tags": {"type": "boolean", "description": "list: include each entry's tags"},
+                    "tags": {"type": "boolean", "description": "action=list: print the tag histogram (tag (count) pairs) instead of the entries"},
                     "profile": {"type": "string", "description": "measure: the Chrome profile dir"},
                     "mask": {"type": "boolean", "description": "print the old <span class=\"ic-mask\"> form instead of the SVG"},
                     "mono": {"type": "boolean", "description": "print a multi-colour mark in the text colour"},
