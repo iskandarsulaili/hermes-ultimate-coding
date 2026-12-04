@@ -87,6 +87,25 @@ cd "$REPO"
 
 changed=0
 
+# ── (0) iteration budget floor — CONFIG, not code ────────────────────
+# `hermes setup` writes agent.max_turns=150, and a config migration or a protected-
+# file rewrite can walk it back, which cuts a long task at "⚠ Iteration budget
+# reached (150/150)". The floor lives in its own script so it can be run, checked
+# and tested on its own (tools/enforce-iteration-budget.sh, HERMES_MIN_MAX_TURNS).
+# It only ever RAISES, so running it on every boot is safe.
+#
+# Deliberately does NOT set `changed=1`: a config value is read when a session is
+# created, so no gateway reload is needed, and reloading the gateway from inside a
+# gateway-hosted run kills the caller (that is a real failure mode here).
+ITER_BUDGET_SH="$SRC_DIR/enforce-iteration-budget.sh"
+if [[ -f "$ITER_BUDGET_SH" ]]; then
+    if ! bash "$ITER_BUDGET_SH" --check >/dev/null 2>&1; then
+        if ! bash "$ITER_BUDGET_SH"; then
+            echo "[self-heal] WARNING: could not enforce the iteration budget floor" >&2
+        fi
+    fi
+fi
+
 # ── (1) cli.py toolset validation ────────────────────────────────────
 # Hermes moved this fix upstream: the toolset validation now lives in
 # hermes_cli/cli_init_mixin.py ``_init_toolsets`` and already accepts plugin-declared

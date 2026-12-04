@@ -711,6 +711,27 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 
 This eliminates the most common failure mode of AI coding agents: **silently shipping broken code**.
 
+## 🔋 Iteration budget — 1,500 turns, enforced
+
+Hermes ships `agent.max_turns: 150` and a long task dies with
+`⚠ Iteration budget reached (150/150) — response may be incomplete`. The budget in
+`~/.hermes/config.yaml` is raised to **1500** here, and kept raised:
+
+```bash
+tools/enforce-iteration-budget.sh          # raise to the floor (idempotent)
+tools/enforce-iteration-budget.sh --check  # exit 1 if it has drifted back down
+HERMES_MIN_MAX_TURNS=3000 tools/enforce-iteration-budget.sh --floor 3000
+hermes config get agent.max_turns          # what the CLI will actually use
+```
+
+It **only ever raises**, never lowers, so it is safe on every boot. `survive.sh`
+runs it through the self-heal pass (`@reboot` + daily cron), which is what makes the
+value survive `hermes update`, a fresh `hermes setup` (that is where 150 comes from),
+a config migration, and a reboot. The resolution order it fights against:
+`--max-turns` flag > `agent.max_turns` > legacy root `max_turns` > `$HERMES_MAX_ITERATIONS`.
+
+`delegation.max_iterations` (subagents) is a separate knob, already 5000 here.
+
 ## 🗺️ Supported Languages
 
 49 languages via language servers. **Auto-install:** npm-installable servers (`sql-language-server`, `typescript-language-server`, `bash-language-server`, `dockerfile-language-server-nodejs`, `yaml-language-server`, `vscode-json/html/css-languageserver`, `graphql-language-service-server`, `@prisma/language-server`, `@anthropic/pgls`, `intelephense`, `svelte-language-server`, `@vue/language-server`, `@astrojs/language-server`, `perlnavigator`, `matlab-language-server`, `makefile-language-server`) install automatically on first use (`npm install -g <pkg>`, once per session, non-interactive). Package-manager servers (clangd, marksman, gopls, rust-analyzer, etc.) show an install hint.
