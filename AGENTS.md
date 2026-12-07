@@ -1,5 +1,5 @@
 <!-- PLUGIN-INVENTORY-START -->
-You have 19 plugins with 169 tools available. Use them actively in every task.
+You have 20 plugins with 169 tools available. Use them actively in every task.
 
 - **hermes-agents** (7 tools): Multi-agent orchestration for Hermes — 20+ specialized agent personas (architect, planner, executor, code-reviewer, test-engineer, security-reviewer, etc.). Ported from oh-my-claudecode.
 - **hermes-anchored** (2 tools): Anchored Standard — narrow the first model request to a minimal tool catalog (terminal, patch, dev_tool_search) to anchor the reasoning trajectory, then restore the full tool catalog from the second request on. Tool discovery via dev_tool_search. Enabled by default (HERMES_ANCHORED_ENABLED=0 to opt out). Ported from dsh-anchored-standard.
@@ -13,6 +13,7 @@ You have 19 plugins with 169 tools available. Use them actively in every task.
 - **hermes-lsp** (7 tools): Language Server Protocol integration for Hermes. Provides real-time code diagnostics, completions, hover info, go-to-definition, and auto-fix suggestions during agentic coding tasks. Survives Hermes updates by living entirely in ~/.hermes/plugins/.
 - **hermes-memory-tdai** (9 tools): Four-layer agent memory (L0 conversation → L1 atoms → L2 scenarios → L3 persona) via the TencentDB Agent Memory gateway. Search, recall, capture, and manage long-term memory assets.
 - **hermes-moa-trigger** (1 tools): On-demand max-reasoning planning trigger for Hermes MoA — detect planning moments mid-loop and force a fresh max-depth advisory pass, without per-iteration fanout cost.
+- **hermes-mobile-app-connector** (0 tools): Push notifications (APNs and FCM through a push relay, with encrypted previews and Live Activity snapshots) and paired mobile device capabilities (Calendar, Reminders, Health, Contacts, location, alarms and timers) for the Hermes Agent mobile apps.
 - **hermes-orchestra** (12 tools): Combined spec-driven development (OpenSpec) + version-controlled issue tracking (Beads). Artifact DAGs auto-create tracked issues, validation gates transitions, multi-agent claims/leases coordinate work.
 - **hermes-rea** (54 tools): Reverse engineering for Hermes — REA (Reverse Engineer Anything): native/APK/ADB/JS-Electron artifact analysis with evidence envelopes. Wraps the rea-agents CLI + MCP server.
 - **hermes-searxng** (4 tools): Metasearch engine — query 170+ search providers through a single native plugin. No Docker. Privacy-first.
