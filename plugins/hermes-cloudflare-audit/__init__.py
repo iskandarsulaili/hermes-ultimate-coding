@@ -76,7 +76,7 @@ import time
 from contextlib import contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # Hermes loads plugins in isolation; _shared is a sibling package of this one.
 _shared_dir = str(Path(__file__).resolve().parent.parent)
@@ -305,6 +305,24 @@ def _trim(text: Optional[str]) -> tuple:
     return text[:CAPTURE_BYTES], len(text) - CAPTURE_BYTES
 
 
+def _mkdir_private(path: Path) -> Path:
+    """Create a directory only its owner can enter.
+
+    Audit artifacts quote the source they analyse and can carry secrets (a finding
+    is, after all, a description of a vulnerability). `mkdir` is masked by the
+    process umask — usually 022 — which is why these directories were coming out
+    755/775 and readable by any other account on the machine. 0700 on the run
+    directory is enough: without traversal permission nothing inside it can be read,
+    whatever mode the individual files have.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:  # pragma: no cover - a filesystem without modes
+        pass
+    return path
+
+
 @contextmanager
 def _run_lock(run_dir: Optional[Path]):
     """Serialise the mutating steps of ONE run.
@@ -328,7 +346,7 @@ def _run_lock(run_dir: Optional[Path]):
         return
     handle = None
     try:
-        run_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_private(run_dir)
         handle = open(run_dir / ".hermes-run.lock", "a+")
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
     except OSError:  # pragma: no cover - unwritable workspace
@@ -519,7 +537,7 @@ def _allocate_run(base: Path, start: int) -> Path:
     sessions) that both computed "run-4" cannot end up sharing one directory, which
     would interleave two runs' packets, findings and baseline.
     """
-    base.mkdir(parents=True, exist_ok=True)
+    _mkdir_private(base)
     number = max(1, start)
     for _ in range(500):
         candidate = base / f"run-{number}"
@@ -528,6 +546,10 @@ def _allocate_run(base: Path, start: int) -> Path:
         except FileExistsError:
             number += 1
             continue
+        try:
+            os.chmod(candidate, 0o700)
+        except OSError:  # pragma: no cover
+            pass
         return candidate
     raise SecurityAuditError(
         "run_alloc_failed",
@@ -579,9 +601,13 @@ def _resolve_run(repo: str, run: Any, *, create: bool = False) -> Path:
             "no_run", f"run-{number} does not exist for {repo}.",
             f"Existing runs: {[p.name for p in existing] or 'none'}.",
         )
-    base.mkdir(parents=True, exist_ok=True)
+    _mkdir_private(base)
     try:
         target.mkdir(exist_ok=False)
+        try:
+            os.chmod(target, 0o700)
+        except OSError:  # pragma: no cover
+            pass
     except FileExistsError:  # another caller won the race for the same number
         pass
     return target
@@ -851,8 +877,13 @@ def _guard_verdict() -> Dict[str, Any]:
     }
 
 
-def _threat_model_paths(repo: str) -> List[str]:
-    """The skill's authoritative list, asked from the skill itself (no drift)."""
+@lru_cache(maxsize=4)
+def _threat_model_paths(repo: str) -> Tuple[str, ...]:
+    """The skill's authoritative list, asked from the skill itself (no drift).
+
+    Cached per skill directory: this spawns Node, and `status` was paying ~1.5 s for
+    a list that cannot change between two calls in one process.
+    """
     node, _v, _t = _node()
     code = (
         "const p=require(process.argv[1]);"
@@ -864,10 +895,10 @@ def _threat_model_paths(repo: str) -> List[str]:
             capture_output=True, text=True, timeout=60,
         )
         if probe.returncode == 0 and probe.stdout.strip().startswith("["):
-            return json.loads(probe.stdout)
+            return tuple(json.loads(probe.stdout))
     except Exception:
         logger.debug("could not read THREAT_MODEL_PATHS from plan-units.cjs", exc_info=True)
-    return []
+    return ()
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────

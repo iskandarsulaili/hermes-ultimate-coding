@@ -687,6 +687,30 @@ def case_timeout_kills_the_process_group() -> str:
     return f"timeout honoured in {elapsed:.1f}s, process group killed"
 
 
+def case_workspace_is_owner_only() -> str:
+    """Audit artifacts quote source and describe vulnerabilities: never world-readable.
+
+    Run directories were coming out 775 because `mkdir` is masked by the process
+    umask, so any other account on the machine could read a run's findings.
+    """
+    import stat
+
+    module = MOD
+    root = Path(tempfile.mkdtemp(prefix="sa-perm-"))
+    original = module.WORKSPACE_ROOT
+    module.WORKSPACE_ROOT = root / "ws"
+    try:
+        run_dir = module._allocate_run(module.WORKSPACE_ROOT / "repo-x", 1)
+        run_mode = stat.S_IMODE(os.stat(run_dir).st_mode)
+        base_mode = stat.S_IMODE(os.stat(run_dir.parent).st_mode)
+    finally:
+        module.WORKSPACE_ROOT = original
+        shutil.rmtree(root, ignore_errors=True)
+    assert run_mode == 0o700, f"run directory is {oct(run_mode)}, not 0700"
+    assert base_mode == 0o700, f"workspace directory is {oct(base_mode)}, not 0700"
+    return "run + workspace are 0700 (owner-only)"
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
@@ -695,6 +719,7 @@ CASES = [
     ("run allocation is atomic", case_run_allocation_is_atomic),
     ("concurrent merges do not corrupt", case_concurrent_merges_do_not_corrupt),
     ("timeout kills the process group", case_timeout_kills_the_process_group),
+    ("workspace is owner-only", case_workspace_is_owner_only),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),
     ("advise plans a real audit", case_advise_plans_a_real_audit),
