@@ -612,6 +612,26 @@ def main() -> int:
                      "test_security_audit.py", 0.0)
 
         # ---- report ----------------------------------------------------
+        # Families that need a live device or a multi-minute artifact run live in
+        # their own suite; its table is the single definition, so this sweep either
+        # merges its JSON (COVER_FULL=1) or points at it instead of pretending the
+        # tools do not exist.
+        if os.environ.get("COVER_FULL") == "1":
+            suite = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "test_rea_taste_meet.py")
+            print("\n  merging claude-code/test_rea_taste_meet.py (COVER_FULL=1) …", flush=True)
+            try:
+                proc = subprocess.run([sys.executable, suite, "--json"],
+                                      capture_output=True, text=True, timeout=3600)
+                for entry in json.loads(proc.stdout or "[]"):
+                    name = entry.get("tool")
+                    if name in tools:
+                        results.setdefault(name, (entry.get("status", FAIL),
+                                                  entry.get("detail", "")[:150],
+                                                  float(entry.get("seconds", 0.0))))
+            except Exception as exc:  # noqa: BLE001 - a failed merge must not lose the sweep
+                print(f"  merge failed: {type(exc).__name__}: {exc}", flush=True)
+
         missing = sorted(tools - set(results))
         print(f"{'tool':<28} {'status':<8} {'time':>7}  detail")
         print("-" * 78)
@@ -619,9 +639,12 @@ def main() -> int:
             st, detail, el = results[name]
             print(f"{name:<28} {st:<8} {el:>6.1f}s  {detail[:80]}")
         if missing:
-            print("\nNOT EXERCISED:")
-            for m in missing:
-                print(f"  {m}")
+            families = sorted({name.split("_")[0] for name in missing})
+            print(f"\nNOT EXERCISED ({len(missing)}): {', '.join(missing)}")
+            print(f"  families: {', '.join(families)}")
+            print("  these need a device or a multi-minute artifact run — cover them with:")
+            print("    \"$(tools/hermes-runtime-python.sh)\" claude-code/test_rea_taste_meet.py")
+            print("  or re-run this sweep with COVER_FULL=1 to merge that suite's results in.")
 
         counts = {k: sum(1 for s, _, _ in results.values() if s == k)
                   for k in (OK, BACKEND, GUARDED, FAIL)}
