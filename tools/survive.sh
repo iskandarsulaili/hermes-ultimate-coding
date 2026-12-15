@@ -169,6 +169,25 @@ else
     [[ $rc -ne 0 ]] && fails=$((fails+1))
 fi
 
+# ── 1d. Completeness gate (advisory) ──────────────────────────────────
+# Manifest↔registration parity, install, enablement, skill currency, vendored
+# integrity, stub markers and documented inventory in one command. Advisory here:
+# a partially installed machine is a normal state during setup, so a gap is
+# reported loudly but does not fail the run (the installer is where it must pass).
+say ""
+say "[1d] completeness gate"
+COMPLETENESS="$SELF_DIR/verify-pack-completeness.sh"
+if [[ -f "$COMPLETENESS" ]]; then
+    if out="$(REPO_DIR="$REPO" HERMES_HOME="$HERMES_HOME" bash "$COMPLETENESS" --quiet 2>&1)"; then
+        echo "$out" | sed 's/^/  /' | tee -a "$LOG"
+    else
+        echo "$out" | sed 's/^/  /' | tee -a "$LOG"
+        say "  note: gaps listed above are advisory on this path — the installer must pass them"
+    fi
+else
+    say "  ! tools/verify-pack-completeness.sh missing"
+fi
+
 # ── 2. Fork-local core fixes ──────────────────────────────────────────
 say ""
 say "[2] fork-local Hermes core fixes"

@@ -483,3 +483,54 @@ Harness: `claude-code/test_raw_ops_contract.py` (new, durable) and `claude-code/
 - Every claim in this section carries a measured number or a file:line citation.
 - Nothing is removed: plugin features, findings history and prior evidence stay in place.
 
+
+---
+
+## Third pass — 2026-12-15: Cloudflare security audit, and the delivery gaps it exposed
+
+Vendored Cloudflare's `security-audit-skill` (MIT, `15939b9e`) as the 21st plugin
+(`hermes-cloudflare-audit`, 14 tools + `/security-audit`). The audit itself is documented in
+`docs/SECURITY_AUDIT_PLUGIN_CHECKLIST.md`; what belongs here is what it dragged into the light,
+because every one of these was live before this pass and none of them is security-audit specific.
+
+### Findings register (this pass)
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| F52 | S1 | **`tools/survive.sh` copied plugin files but never enabled them.** Copying a directory is not installing: a plugin absent from `plugins.enabled` is never registered, so its tools never appear. The new plugin sat on disk with 14 tools that no session could call, and `hermes plugins list` showed it as "not enabled". On a fresh machine the same path would deliver a plugin nobody can use. | **FIXED** — `tools/enable-pack-plugins.sh` (survive `[1c]`, shared with the installer). Edits `config.yaml` textually (186 ms, comments preserved; `hermes plugins enable` blocked >60 s reloading the gateway inline), touches only plugins this pack ships, matches namespaced entries (`observability/langfuse`), honours `~/.hermes/state/pack-plugins-optout`, and `--check` reports drift. |
+| F53 | S1 | **The install path delivered no skills at all.** `install-ultimate.sh` and `survive.sh` mentioned `skills` zero times: 4 of the pack's 7 skills were absent from `~/.hermes/skills` and 3 had drifted from the repo. A skill present only in the repository is invisible to the agent. | **FIXED** — `tools/install-skills.sh`, called from both paths. Vendored skills are *derived* from `docs/vendor/*.sha256` and force-synced; authored skills install only when missing so curator edits survive; `--check` exits non-zero on real drift. |
+| F54 | S1 | **The plugin tool contract was wrong in two ways at once.** Hermes dispatches `handler(args_dict, **context)` and requires a `str` return (`registry.py::_normalize_handler_result` turns anything else into "Tool handler returned unsupported result type: dict"). The plugin took keyword arguments and returned dicts: **10 of 14 tools failed through the bridge** while every direct-import test passed. | **FIXED** — one adapter at the registration boundary (`_wrap` + `_call_handler` + `_as_tool_result`); handlers stay plain dicts and directly testable. `test_security_audit.py::call()` now invokes handlers in Hermes' exact shape, which is the test that would have caught it. |
+| F55 | S2 | **The plugin name was already taken in the catalog.** `hermes-security-audit` belongs to an unrelated community plugin (3,066-entry catalog): `hermes plugins info` answered with *their* metadata and `hermes plugins install` would fetch their package. | **FIXED** — renamed `hermes-cloudflare-audit`; a test asserts the name is free against the live catalog file so it cannot recur. |
+| F56 | S2 | **71 of 188 exposed tools were never exercised.** The sweep printed a `NOT EXERCISED` list that nobody acted on: 54 `rea_*`, 12 `taste_*`, 5 `meet_*` — 38 % of the surface with zero verification. A tool that is never called is indistinguishable from a broken one. | **IN PROGRESS** — every one is now driven with a real artifact (ELF, APK, crafted PCAP, SQLite, HTML page, live device `192.168.0.13:5555`) or classified as an honest guard; see the measured table below. |
+| F57 | S2 | **`selftest` proof ran against the wrong tree, and a red suite looked green.** Repo-root discovery knew only the installer's clone path, so from the installed plugin it fell back to `~/.hermes/skills/security-audit` — where 2 of upstream's 18 suites cannot pass (they resolve `examples/` relatively) — and reported `ok:false`. The harness then counted it as OK because it classifies on an `error` key, which that payload did not carry. | **FIXED** — `~/hermes-ultimate-coding` is a candidate root, the vendored-tree run reports `source: repo|installed` and names any layout-dependent suite it had to skip, and a failing suite now sets `error=vendored_tests_failed`. Measured: 18 files / 525 assertions / 0 failures in 77.9 s. |
+| F58 | S3 | **Manifest tool counts disagree with the registry for a plugin that is not ours.** `hermes-mobile-app-connector` declares 16 tools in its manifest and registers none, so any "how many tools" figure computed from manifests (199) contradicts the live registry (183). | **RECORDED, not ours** — Hermes ships that plugin. The new gate counts what `register()` registers, exactly like `tools/hermes-plugin-sync.py`, so the documented inventory is compared against the same definition that produced it. |
+| F59 | S2 | **No single command answered "is the pack complete?"** Completeness was a scatter of ad-hoc checks, which is how F52/F53 survived: nothing failed when a plugin was present-but-inert or a skill absent. | **FIXED** — `tools/verify-pack-completeness.sh`: 7 checks (manifest↔registration, installed, enabled, skills current, vendored integrity, stub markers, documented inventory vs registry) + opt-in `hermes plugins validate` per plugin. Advisory in `survive.sh [1d]` (a partly installed machine is normal mid-setup), authoritative for release. |
+
+### The gate, measured
+
+```
+$ bash tools/verify-pack-completeness.sh
+[1] plugin manifests vs what register() actually exposes   ✓ every manifest matches its registration
+[2] installed plugins                                       ✓ 20 pack plugins installed
+[3] enabled in config.yaml                                  ✓ every installed pack plugin is enabled (109 names)
+[4] skills                                                  ✓ every repo skill installed; 1 note on local edits
+[5] vendored trees                                          ✓ security-audit: 88 files match the manifest
+[6] stub markers in shipped code                            ✓ none (vendored trees excluded)
+[7] documented inventory vs the registry                     ✓ docs say 21 plugins / 183 tools — registry agrees
+PACK COMPLETE — 21 plugins, 183 declared tools, all checks passed        (exit 0, ~14 s)
+```
+
+Three false alarms in the first run were the gate's own bugs and are worth recording, because
+each is a defect class: comparing "kept local" curator edits to drift (a documented decision
+treated as a failure), a case-insensitive `TODO` regex that flagged the `todo` **tool** in ~20
+places, and counting plugins from manifests instead of registrations (F58). A checker that cries
+wolf gets switched off, so a gate must be proven quiet on a healthy tree before it is trusted.
+
+### Why the security audit matters beyond itself
+
+`hermes-rea` reverse-engineers an artifact, `agents` personas review a diff, `lsp`/`codegraph`
+answer structural questions. None of them produces a unit-by-unit audit ledger with a baseline
+that stops re-reporting known findings, and none gates a merge. This does, on zero dependencies
+(Node ≥ 18 + git), which is why it is vendored rather than reimplemented: upstream's 525
+assertions are the regression proof, and `tools/verify-security-audit-vendor.sh` refuses a
+one-line edit to the vendored tree (proven by tampering with `HUNTING.md` → exit 1).
