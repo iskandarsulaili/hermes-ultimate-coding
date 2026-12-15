@@ -532,6 +532,30 @@ treated as a failure), a case-insensitive `TODO` regex that flagged the `todo` *
 places, and counting plugins from manifests instead of registrations (F58). A checker that cries
 wolf gets switched off, so a gate must be proven quiet on a healthy tree before it is trusted.
 
+### The 71-tool sweep, measured
+
+```
+$ "$(tools/hermes-runtime-python.sh)" claude-code/test_rea_taste_meet.py
+device:   192.168.0.13:5555          apk: nak-makan-apa-0.1.0-debug.apk
+exercised 71 tools | GUARD 1 | BACKEND 1 | OK 69 | FAIL 0
+```
+
+The single BACKEND is `rea_doctor` reporting its own environment, and the single GUARD
+is `rea_adb_bugreport`, declared rather than silently absent: it pulls a full Android
+bugreport (minutes, hundreds of megabytes) off someone's phone. Every other tool —
+including the APK/JADX/Flutter paths, the crafted-PCAP and SQLite paths, and eleven
+ADB paths against the attached device — returned a real result.
+
+**Eleven first-round failures were my arguments, not the tools**, and each was resolved
+from the CLI's own error text rather than by guessing twice: `objdump` enumerates its
+operations (`file_headers`), `firmware` its actions (`regions`), `js_analyze` takes a
+directory or `.asar` and not a single file, adb scope is `third_party` and not
+`third-party`, `adb_app action=resolve` needs a package, `compare` wants evidence JSON
+rather than two binaries, and `rea_native` over an 11 MB binary exceeds its own 300 s
+budget (a 35 KB binary exercises the same path in seconds). Two more were genuine
+guards — a non-https Meet URL and a WASM inspection of an ELF — that the classifier had
+scored as failures because the bridge wraps a tool's own `{"ok": false}` one level down.
+
 ### Why the security audit matters beyond itself
 
 `hermes-rea` reverse-engineers an artifact, `agents` personas review a diff, `lsp`/`codegraph`
