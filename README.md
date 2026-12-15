@@ -51,6 +51,8 @@
 
 **9. Design taste for real web pages** — hermes-taste vendors [tasteskill](https://github.com/leonxlnx/taste-skill) (MIT, `design-taste-frontend` 2.5.1) and turns its 10 Node scripts into the `taste_*` toolset: deal a palette + type pairing, pick real photographs and real brand icons, deal shader effects and scroll moments, then hold the page to the skill's rules with a real-browser consistency checker, a copy-tell linter, a performance check and a finish gate that refuses to let a build end on a fixable FAIL. 36 MB of assets (413 vetted photographs, ~1,500 brand logos, effects, scenes, UI fragments) ship inside the plugin, so it works offline and survives `hermes update`.
 
+**10. Security audit of any codebase** — hermes-cloudflare-audit vendors Cloudflare's [security-audit skill](https://github.com/cloudflare/security-audit-skill) (MIT) and puts its 12 zero-dependency Node CLIs behind 14 tools: `security_audit_status` (is Node/skill ready, what does the guard say), `advise` (which workflow, how many agents, how long), `plan_units` (split a repo into ~12-file units, one review packet each), `merge_units` (findings + baseline + SARIF), `cross_unit`, `final_report`, `scan_deps` (OSV advisories, reachability), `diff_packet` + `diff_gate` (one change, one reviewer, a CI merge gate that never re-reports a known defect), the two validators, the agent driver, and `selftest` (the skill's own 525 assertions). The skill carries the method — 11 attack-class domains, reviewer contracts, the disposable-container kit; the plugin carries the plumbing (Node resolution, timeouts that kill the whole process group, a workspace per run, and refusals for the only two things that leave the machine: OSV/registry lookups and spawning reviewer agents). Findings are source-grounded leads with a second, independent check — not proof: the default audit runs no target code.
+
 The LSP and Effect Engine plugins are **pure Python, zero external dependencies** (stdlib only). Semble and Graphify require optional pip packages (`pip install semble`, `pip install graphifyy`). All plugins install in seconds, **auto-setup their own dependencies on first use** (pip/npm installs, git clones, gateway startup — non-interactive), and survive Hermes updates because they live in `~/.hermes/plugins/`, not in Hermes's core. All timeouts, limits, and cache sizes are configurable via environment variables — no hardcoded settings.
 
 ## ✨ Features
@@ -695,6 +697,7 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 | hermes-anchored | Anchored Standard — narrow the first request to a minimal tool catalog, restore the full catalog after |
 | hermes-cross-memory | Cross-memory between Claude Code and Hermes — bi-directional sync/search/list/read/write/forget of both agents' file-based memory |
 | hermes-taste | Design taste — vendored tasteskill 2.5.1: deal palettes/type, real photographs + brand icons, effects + moments, browser checker, copy linter, perf budget, finish gate |
+| hermes-cloudflare-audit | Security audit — vendored Cloudflare security-audit skill + 14 tools: advise/plan/merge/cross/final, dependency advisories, diff-review CI gate with baseline, validators, agent driver, 525-assertion selftest |
 
 ### The Self-Correcting Loop
 
@@ -807,9 +810,21 @@ a config migration, and a reboot. The resolution order it fights against:
 │   └── skill/                # verbatim upstream skill: SKILL.md + 22 references
 │                              # + 10 scripts + 36 MB assets (photos, icons, effects)
 │
+├── hermes-cloudflare-audit/    # Security audit — vendored Cloudflare skill + 14 tools (Node 18+)
+│   ├── plugin.yaml           # Hermes plugin manifest (declares the 14 tools)
+│   ├── __init__.py           # node/skill resolution, run workspace, 14 CLI wrappers, no deps
+│   └── UPSTREAM.json         # upstream repo, commit, licence, integrity manifest, change policy
+│
 └── _shared/                  # Shared dependency management
     └── deps.py               # JIT dep installer — auto-installs deps on first use (ask=False)
 ```
+
+The vendored skill files live outside `plugins/` because upstream's own tests and
+docs reference them by relative path: `skills/security-audit/` (the skill Hermes
+loads), `examples/sparse-checkout/` (a git fixture two upstream tests resolve as
+`../../examples/…`) and `containers/` (the disposable-container kit `SKILL.md`
+points at). Editing them is refused by `tools/verify-security-audit-vendor.sh`,
+which checks all 88 files against `docs/vendor/security-audit.sha256`.
 
 ### Thread Safety Architecture
 

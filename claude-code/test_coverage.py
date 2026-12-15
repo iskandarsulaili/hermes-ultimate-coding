@@ -96,6 +96,49 @@ def indirect() -> str:
     return run()
 '''
 
+# ── security-audit fixture ────────────────────────────────────────────────
+# A tiny real service with two planted defects (path traversal, an unauthenticated
+# export). The audit chain is fed this, so the planner, the merge and the CI gate
+# all run on real content instead of a mocked packet.
+SA_SERVER_JS = '''\
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const DOCROOT = path.join(__dirname, '..', 'public');
+
+function handler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/file') {
+    const name = url.searchParams.get('name') || 'index.html';
+    const body = fs.readFileSync(path.join(DOCROOT, name));
+    res.writeHead(200);
+    return res.end(body);
+  }
+  res.writeHead(404);
+  res.end('not found');
+}
+
+module.exports = { handler };
+'''
+
+# One finding in the shape unit-review/instructions.md asks for. Written by this
+# harness because a coverage sweep must not spend model tokens.
+SA_REVIEW = {
+    "findings": [{
+        "title": "Path traversal in /file reads any file the service can read",
+        "severity": "high", "confidence": "high", "category": "path-traversal",
+        "cwe": "CWE-22", "file": "src/server.js", "line": 10,
+        "attacker": "an unauthenticated HTTP client controlling `name`",
+        "path": "GET /file?name=../../etc/passwd -> src/server.js:9 -> src/server.js:10 readFileSync",
+        "missing_control": "the resolved path is never confined to DOCROOT",
+        "impact": "read of any file the node process can read",
+        "fix": "resolve the path and require it to start with DOCROOT",
+    }],
+    "leads": [], "open": [],
+    "notes": "written by claude-code/test_coverage.py",
+}
+
 
 class Bridge:
     def __init__(self, cwd: str, env: Dict[str, str]):
@@ -218,7 +261,8 @@ def main() -> int:
     with open(os.path.join(proj, VAULT_DOC), "w") as fh:
         fh.write("# Coverage note\n\nThe vault read probes fetch this document.\n")
 
-    b = Bridge(cwd=proj, env={"HERMES_ORCHESTRA_DIR": orch})
+    b = Bridge(cwd=proj, env={"HERMES_ORCHESTRA_DIR": orch,
+                              "HERMES_SECURITY_AUDIT_WORKSPACE": os.path.join(work, "sa-workspace")})
     results: Dict[str, Tuple[str, str, float]] = {}
 
     def run(name: str, args: dict, timeout: float = 120.0, note: str = "") -> Any:
@@ -497,6 +541,74 @@ def main() -> int:
         run("dev_tool_search", {})
         guard("planning_trigger") if not SPEND else run(
             "planning_trigger", {"focus": "coverage"}, timeout=180)
+
+        # ---- security audit -------------------------------------------
+        # Two of the 14 tools are guarded on purpose: selftest runs Node, and
+        # delegate SPAWNS reviewer agent processes (its refusal path is asserted by
+        # claude-code/test_security_audit.py, and the driver itself by upstream's 34
+        # assertions). Everything else is exercised against a real throwaway repo.
+        sa_repo = os.path.join(work, "sa-fixture")
+        os.makedirs(os.path.join(sa_repo, "src"), exist_ok=True)
+        with open(os.path.join(sa_repo, "src", "server.js"), "w") as fh:
+            fh.write(SA_SERVER_JS)
+        for cmd in (["git", "init", "-q", sa_repo],
+                    ["git", "-C", sa_repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "add", "-A"],
+                    ["git", "-C", sa_repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "commit", "-qm", "fixture"]):
+            subprocess.run(cmd, check=True, capture_output=True)
+        # Leave an uncommitted change so the diff-review tools have a real diff.
+        with open(os.path.join(sa_repo, "src", "server.js"), "a") as fh:
+            fh.write("\n// touched for the diff review probe\n")
+
+        run("security_audit_status", {}, timeout=180)
+        run("security_audit_selftest", {"files": ["safe-open.test.cjs", "unit-review/plan-units.test.cjs"]},
+            timeout=300)
+        run("security_audit_advise", {"repo": sa_repo, "as_json": True}, timeout=180)
+        planned = run("security_audit_plan_units", {"repo": sa_repo, "run": "new"}, timeout=180)
+
+        if isinstance(planned, dict) and planned.get("out"):
+            results_dir = os.path.join(os.path.dirname(planned["out"]), "results")
+            os.makedirs(results_dir, exist_ok=True)
+            unit_id = ((planned.get("plan") or {}).get("unit_ids") or ["u001"])[0]
+            with open(os.path.join(results_dir, f"{unit_id}.json"), "w") as fh:
+                json.dump(SA_REVIEW, fh)
+            run("security_audit_merge_units", {"repo": sa_repo, "run": "latest"}, timeout=180)
+            run("security_audit_cross_unit", {"repo": sa_repo, "run": "latest"}, timeout=180)
+            run("security_audit_final_report", {"repo": sa_repo, "run": "latest"}, timeout=180)
+        else:
+            for t in ("security_audit_merge_units", "security_audit_cross_unit",
+                      "security_audit_final_report"):
+                results[t] = (BACKEND, "plan_units returned no plan", 0.0)
+
+        # Dependency check WITHOUT the network flags: reads lockfiles only.
+        run("security_audit_scan_deps", {"repo": sa_repo}, timeout=180)
+
+        sa_packet = os.path.join(work, "sa-packet.md")
+        sa_meta = os.path.join(work, "sa-packet.meta.json")
+        run("security_audit_diff_packet",
+            {"repo": sa_repo, "base": "HEAD", "head": "WORKTREE",
+             "out": sa_packet, "meta": sa_meta}, timeout=180)
+        sa_reply = os.path.join(work, "sa-reply.json")
+        with open(sa_reply, "w") as fh:
+            json.dump({"findings": [], "notes": "no new defect in the change"}, fh)
+        run("security_audit_diff_gate",
+            {"repo": sa_repo, "input": sa_reply, "meta": sa_meta,
+             "markdown": os.path.join(work, "sa-review.md"),
+             "sarif": os.path.join(work, "sa-review.sarif"),
+             "json_out": os.path.join(work, "sa-gate.json")}, timeout=180)
+
+        sa_six = os.path.join(work, "sa-six-phase.json")
+        with open(sa_six, "w") as fh:
+            fh.write("[]\n")
+        run("security_audit_validate_findings", {"path": sa_six}, timeout=120)
+        run("security_audit_validate_coverage",
+            {"path": os.path.join(os.path.dirname(HERE), "examples", "sparse-checkout",
+                                  "coverage-ledger.json")}, timeout=120)
+        run("security_audit_runs", {"repo": sa_repo}, timeout=120)
+        results["security_audit_delegate"] = (
+            GUARDED, "spawns reviewer agent processes — refusal path asserted by "
+                     "test_security_audit.py", 0.0)
 
         # ---- report ----------------------------------------------------
         missing = sorted(tools - set(results))

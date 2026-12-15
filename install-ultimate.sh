@@ -69,6 +69,21 @@ INSTALLED_COUNT="$(find "$PLUGIN_DIR" -mindepth 1 -maxdepth 1 -type d \
     -exec test -e '{}/plugin.yaml' -o -e '{}/__init__.py' \; -print 2>/dev/null | wc -l | tr -d ' ')"
 info "Installed $PLUGIN_COUNT plugin directories ($INSTALLED_COUNT with an entrypoint)"
 
+# ── Step 3b: Install skills ─────────────────────────────────────────
+# A plugin carries tools; a skill carries knowledge. This pack ships both, and
+# until now only the plugins reached the machine: `skills/` was never installed,
+# so 4 of 7 skills were missing from ~/.hermes/skills and an agent could not load
+# them. Vendored third-party skills (the Cloudflare security-audit skill) are
+# force-synced from the repo; authored skills are installed only when missing,
+# because an installed copy may carry curator edits that exist nowhere else.
+SKILL_INSTALL="$REPO_DIR/tools/install-skills.sh"
+if [ -f "$SKILL_INSTALL" ]; then
+    info "Installing skills to ${HERMES_HOME:-$HOME/.hermes}/skills"
+    REPO_DIR="$REPO_DIR" bash "$SKILL_INSTALL" 2>&1 | sed 's/^/  /'
+else
+    warn "  no tools/install-skills.sh — skills NOT installed"
+fi
+
 # ── Step 4: Install Python dependencies ────────────────────────────
 PYTHON="${VENV_DIR}/bin/python3"
 if [ ! -f "$PYTHON" ]; then
@@ -123,88 +138,19 @@ if [ "$VERIFY_FAILED" -eq 0 ]; then
 fi
 
 # ── Step 5b: Enable every installed plugin ─────────────────────────
-# Copying files is not installation: a plugin that is not in
-# `plugins.enabled` is never registered, so its tools never appear. Do this
-# with `hermes plugins enable` when the CLI is available (it updates config +
-# state correctly), and fall back to a direct, idempotent YAML edit.
-info "Enabling plugins..."
-HERMES_BIN="${HERMES_BIN:-$(command -v hermes || true)}"
-ENABLED_OK=0
-if [ -n "$HERMES_BIN" ] && [ -x "$HERMES_BIN" ]; then
-    for plugin_dir in "$PLUGIN_DIR"/*/; do
-        plugin="$(basename "$plugin_dir")"
-        [ -f "$PLUGIN_DIR/$plugin/plugin.yaml" ] || continue
-        case "$plugin" in _shared) continue ;; esac
-        if "$HERMES_BIN" plugins enable "$plugin" >/dev/null 2>&1; then
-            echo "  ✓ enabled $plugin"
-            ENABLED_OK=1
-        else
-            warn "  could not enable $plugin via CLI (will retry with config edit)"
-        fi
-    done
+# Copying files is not installation: a plugin that is not in `plugins.enabled`
+# is never registered, so its tools never appear. One implementation does this
+# for both the installer and tools/survive.sh (tools/enable-pack-plugins.sh), so
+# the two paths cannot drift; it edits config.yaml textually (preserving every
+# comment) and touches only plugins this pack ships.
+ENABLE_SCRIPT="$REPO_DIR/tools/enable-pack-plugins.sh"
+if [ -f "$ENABLE_SCRIPT" ]; then
+    info "Enabling plugins..."
+    REPO_DIR="$REPO_DIR" bash "$ENABLE_SCRIPT" 2>&1 | sed 's/^/  /' || warn "  ! plugin enable step reported a problem"
+else
+    warn "  no tools/enable-pack-plugins.sh — enable plugins manually: hermes plugins enable <name>"
 fi
 
-if [ "$ENABLED_OK" -eq 0 ]; then
-    warn "  hermes CLI unavailable — enabling via config.yaml edit"
-    CFG="${HERMES_HOME:-$HOME/.hermes}/config.yaml"
-    if [ -f "$CFG" ]; then
-        "$PYTHON" - "$CFG" "$PLUGIN_DIR" <<'PYEOF'
-import os, re, sys
-
-# Surgical, comment-preserving edit. A yaml.safe_load/safe_dump round-trip
-# silently strips every comment in config.yaml (~4 KB of documentation here),
-# so operate on the text instead: append only the names that are missing.
-cfg_path, plugin_dir = sys.argv[1], sys.argv[2]
-
-names = []
-for d in sorted(os.listdir(plugin_dir)):
-    full = os.path.join(plugin_dir, d)
-    if d == "_shared" or not os.path.isdir(full):
-        continue
-    if os.path.isfile(os.path.join(full, "plugin.yaml")):
-        names.append(d)
-
-with open(cfg_path, encoding="utf-8") as f:
-    text = f.read()
-
-lines = text.split("\n")
-# Locate `plugins:` then its `  enabled:` list, collecting existing entries.
-try:
-    pstart = next(i for i, l in enumerate(lines) if re.match(r"^plugins:\s*$", l))
-except StopIteration:
-    print("  ! no top-level 'plugins:' section — add one, then re-run")
-    sys.exit(0)
-
-estart = None
-for i in range(pstart + 1, len(lines)):
-    if re.match(r"^[A-Za-z_]", lines[i]):        # next top-level key
-        break
-    if re.match(r"^\s+enabled:\s*$", lines[i]):
-        estart = i
-        break
-
-if estart is None:
-    print("  ! no 'plugins.enabled' list found — enable manually: hermes plugins enable <name>")
-    sys.exit(0)
-
-i = estart + 1
-existing, insert_at = set(), estart + 1
-while i < len(lines) and re.match(r"^\s+-\s+", lines[i]):
-    existing.add(lines[i].split("-", 1)[1].strip())
-    insert_at = i + 1
-    i += 1
-
-added = [n for n in names if n not in existing]
-if added:
-    lines[insert_at:insert_at] = ["    - %s" % n for n in added]
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-print("  ✓ enabled via config: %d new (%s)" % (len(added), ", ".join(added) or "none"))
-PYEOF
-    else
-        err "  no config.yaml at $CFG — enable plugins manually with: hermes plugins enable <name>"
-    fi
-fi
 
 # ── Step 6: Patch semble file_walker for PermissionError handling ──
 info "Patching semble file_walker to handle PermissionError..."

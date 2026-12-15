@@ -1,0 +1,28 @@
+{
+  "component": "security-audit skill (vendored)",
+  "upstream": {
+    "repo": "https://github.com/cloudflare/security-audit-skill",
+    "commit": "15939b9ecd55c2dcf402c1fb053d370ac94da467",
+    "commit_date": "2026-12-14",
+    "commit_subject": "Merge pull request #227 from cloudflare/coverage-worktree",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2025-2026 Cloudflare, Inc.",
+    "license_file": "docs/vendor/security-audit-LICENSE.txt"
+  },
+  "vendored_at": "2026-12-15",
+  "paths": {
+    "skills/security-audit": "the skill: SKILL.md, 4 workflow docs, 11 attack-class files, 12 zero-dep Node CLIs, 18 test suites (81 files)",
+    "examples/sparse-checkout": "git fixture that two upstream tests resolve by relative path (3 files)",
+    "containers": "disposable-container kit that SKILL.md and DELEGATION.md point at (4 files)"
+  },
+  "not_vendored": {
+    "bench/": "Cloudflare's own eval rig: needs a per-case agent CLI + model + cloned upstream repos. Upstream's install instructions copy only skills/security-audit."
+  },
+  "integrity": {
+    "manifest": "docs/vendor/security-audit.sha256",
+    "verify": "bash tools/verify-security-audit-vendor.sh",
+    "selftest_tool": "security_audit_selftest",
+    "tests_at_vendor_time": {"files": 18, "assertions": 525, "failures": 0, "node": "26.10.0"}
+  },
+  "local_change_policy": "Vendored files are never edited. Local value lives in plugins/hermes-cloudflare-audit/ (tools), docs/SECURITY_AUDIT_PLUGIN_CHECKLIST.md (decisions), docs/vendor/ (notices) and tools/ (integrity + install). See docs/vendor/security-audit-UPSTREAM.md for the sync procedure."
+}

@@ -1,0 +1,25 @@
+name: hermes-cloudflare-audit
+version: "1.0.0"
+description: "Security audit for Hermes — Cloudflare's security-audit skill (vendored, MIT) plus 14 deterministic tools: readiness/advise, unit planning and merging, cross-unit and final report, dependency advisories, diff-review packet and CI gate, findings/coverage validators, the agent driver, the skill's own 525-assertion self-test, and run inventory. Node-native, no pip/npm dependencies."
+author: "Iskandar Sulaili"
+license: "MIT"
+type: "plugin"
+entry: "__init__.py"
+
+provides_tools:
+  - security_audit_status
+  - security_audit_advise
+  - security_audit_plan_units
+  - security_audit_merge_units
+  - security_audit_cross_unit
+  - security_audit_final_report
+  - security_audit_scan_deps
+  - security_audit_diff_packet
+  - security_audit_diff_gate
+  - security_audit_validate_findings
+  - security_audit_validate_coverage
+  - security_audit_delegate
+  - security_audit_selftest
+  - security_audit_runs
+provides_hooks: []
+provides_middleware: []

@@ -1,9 +1,10 @@
 <!-- PLUGIN-INVENTORY-START -->
-You have 20 plugins with 169 tools available. Use them actively in every task.
+You have 21 plugins with 183 tools available. Use them actively in every task.
 
 - **hermes-agents** (7 tools): Multi-agent orchestration for Hermes — 20+ specialized agent personas (architect, planner, executor, code-reviewer, test-engineer, security-reviewer, etc.). Ported from oh-my-claudecode.
 - **hermes-anchored** (2 tools): Anchored Standard — narrow the first model request to a minimal tool catalog (terminal, patch, dev_tool_search) to anchor the reasoning trajectory, then restore the full tool catalog from the second request on. Tool discovery via dev_tool_search. Enabled by default (HERMES_ANCHORED_ENABLED=0 to opt out). Ported from dsh-anchored-standard.
 - **hermes-cloakbrowser** (6 tools): Stealth browser automation via CloakBrowser — fingerprint rotation, proxy support, humanized interaction. No Docker.
+- **hermes-cloudflare-audit** (14 tools): Security audit for Hermes — Cloudflare's security-audit skill (vendored, MIT) plus 14 deterministic tools: readiness/advise, unit planning and merging, cross-unit and final report, dependency advisories, diff-review packet and CI gate, findings/coverage validators, the agent driver, the skill's own 525-assertion self-test, and run inventory. Node-native, no pip/npm dependencies.
 - **hermes-codegraph** (8 tools): Code intelligence via CodeGraph (colbymchenry/codegraph). Deterministic AST-based code knowledge graph for Hermes — search symbols, trace callers/callees, analyze impact radius, explore code structure. Auto-installs via npx.
 - **hermes-codegraph-context** (8 tools): Advanced code analysis via CodeGraphContext. Deterministic code relationships, dead code detection, complexity analysis, Spring/Java framework introspection, call chain tracing, and Cypher graph queries. Auto-installs via pip.
 - **hermes-cross-memory** (9 tools): Bidirectional cross-memory between Claude Code and Hermes — sync the file-based memory stores of both agents (Hermes ~/.hermes/memories/MEMORY.md+USER.md ↔ Claude Code ~/.claude/projects/<cwd>/memory/). Search, list, read, write, sync, and forget facts across both stores.

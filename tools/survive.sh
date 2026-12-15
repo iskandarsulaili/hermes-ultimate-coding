@@ -119,6 +119,56 @@ else
     fi
 fi
 
+# ── 1b. Skill files: repo -> install ─────────────────────────────────
+# A plugin carries tools; a skill carries knowledge. Only the plugins used to be
+# synced, so the pack's skills reached ~/.hermes/skills by hand (or not at all):
+# 4 of 7 were missing on this machine. Vendored third-party skills are
+# force-synced from the repo; authored ones are installed only when missing, so a
+# curator-edited install is never silently overwritten. --check turns any drift
+# into a failure, which is what makes the daily cron report it.
+say ""
+say "[1b] skill files (repo -> $HERMES_HOME/skills)"
+SKILL_INSTALL="$SELF_DIR/install-skills.sh"
+if [[ ! -f "$SKILL_INSTALL" ]]; then
+    say "  ! tools/install-skills.sh missing — skills not synced"
+    fails=$((fails+1))
+else
+    if [[ $CHECK -eq 1 ]]; then
+        out="$(REPO_DIR="$REPO" HERMES_HOME="$HERMES_HOME" bash "$SKILL_INSTALL" --check 2>&1)"
+        rc=$?
+        echo "$out" | sed 's/^/  /' | tee -a "$LOG"
+        [[ $rc -ne 0 ]] && fails=$((fails+1))
+    else
+        out="$(REPO_DIR="$REPO" HERMES_HOME="$HERMES_HOME" bash "$SKILL_INSTALL" 2>&1)"
+        rc=$?
+        echo "$out" | sed 's/^/  /' | tee -a "$LOG"
+        [[ $rc -ne 0 ]] && fails=$((fails+1))
+    fi
+fi
+
+# ── 1c. Enable pack plugins that are installed but switched off ──────
+# Installing the files is not installing the plugin: without an entry in
+# `plugins.enabled`, Hermes never registers it and its tools never appear. This
+# path (cron/reboot) had no enable step at all, so the security-audit plugin sat
+# on disk with fourteen tools no session could call, until it was enabled by hand.
+say ""
+say "[1c] plugin enablement (plugins.enabled)"
+ENABLE_SCRIPT="$SELF_DIR/enable-pack-plugins.sh"
+if [[ ! -f "$ENABLE_SCRIPT" ]]; then
+    say "  ! tools/enable-pack-plugins.sh missing — enablement not checked"
+    fails=$((fails+1))
+else
+    if [[ $CHECK -eq 1 ]]; then
+        out="$(REPO_DIR="$REPO" HERMES_HOME="$HERMES_HOME" bash "$ENABLE_SCRIPT" --check 2>&1)"
+        rc=$?
+    else
+        out="$(REPO_DIR="$REPO" HERMES_HOME="$HERMES_HOME" bash "$ENABLE_SCRIPT" 2>&1)"
+        rc=$?
+    fi
+    echo "$out" | sed 's/^/  /' | tee -a "$LOG"
+    [[ $rc -ne 0 ]] && fails=$((fails+1))
+fi
+
 # ── 2. Fork-local core fixes ──────────────────────────────────────────
 say ""
 say "[2] fork-local Hermes core fixes"
