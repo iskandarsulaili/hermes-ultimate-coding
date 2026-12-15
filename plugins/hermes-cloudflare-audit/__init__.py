@@ -469,6 +469,30 @@ def _runs_under(repo: str) -> List[Path]:
                   key=lambda p: int(p.name.split("-")[1]))
 
 
+def _allocate_run(base: Path, start: int) -> Path:
+    """Atomically create the next free ``run-N``.
+
+    ``mkdir`` without ``exist_ok`` is the lock: two concurrent audits (or two
+    sessions) that both computed "run-4" cannot end up sharing one directory, which
+    would interleave two runs' packets, findings and baseline.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    number = max(1, start)
+    for _ in range(500):
+        candidate = base / f"run-{number}"
+        try:
+            candidate.mkdir(exist_ok=False)
+        except FileExistsError:
+            number += 1
+            continue
+        return candidate
+    raise SecurityAuditError(
+        "run_alloc_failed",
+        f"Could not allocate a run directory under {base} (500 numbers are taken).",
+        "Prune old runs, or pass run=<number> explicitly.",
+    )
+
+
 def _resolve_run(repo: str, run: Any, *, create: bool = False) -> Path:
     """``run`` may be an int, "latest", "new", or empty.
 
@@ -490,8 +514,8 @@ def _resolve_run(repo: str, run: Any, *, create: bool = False) -> Path:
                 "Start one with security_audit_plan_units (it allocates run-1), "
                 "or pass run=\"new\".",
             )
-        number = 1
-    elif text == "new":
+        return _allocate_run(base, 1)
+    if text == "new":
         if not create:
             raise SecurityAuditError(
                 "bad_run",
@@ -500,19 +524,23 @@ def _resolve_run(repo: str, run: Any, *, create: bool = False) -> Path:
                 "Omit run to use the newest run, or pass its number.",
             )
         number = (int(existing[-1].name.split("-")[1]) + 1) if existing else 1
-    else:
-        if not re.fullmatch(r"run-\d+|\d+", text):
-            raise SecurityAuditError("bad_run", f"run must be an integer, 'latest' or 'new' (got {run!r}).")
-        number = int(text.split("-")[-1])
-
+        return _allocate_run(base, number)
+    if not re.fullmatch(r"run-\d+|\d+", text):
+        raise SecurityAuditError("bad_run", f"run must be an integer, 'latest' or 'new' (got {run!r}).")
+    number = int(text.split("-")[-1])
     target = base / f"run-{number}"
-    if not target.is_dir():
-        if not create:
-            raise SecurityAuditError(
-                "no_run", f"run-{number} does not exist for {repo}.",
-                f"Existing runs: {[p.name for p in existing] or 'none'}.",
-            )
-        target.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        return target
+    if not create:
+        raise SecurityAuditError(
+            "no_run", f"run-{number} does not exist for {repo}.",
+            f"Existing runs: {[p.name for p in existing] or 'none'}.",
+        )
+    base.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir(exist_ok=False)
+    except FileExistsError:  # another caller won the race for the same number
+        pass
     return target
 
 
@@ -816,6 +844,16 @@ def _h_status(repo: Optional[str] = None) -> Dict[str, Any]:
             "six_phase": "reproduced findings, coverage ledger; needs a sandbox",
         },
     }
+
+    # SKILL.md tells the operator to read `containers/README.md` "in the repository
+    # of this skill". For the installed copy there is no such sibling (the skills
+    # directory holds skills only), so name the kit's real path instead of leaving a
+    # dangling reference.
+    for root in _repo_root_candidates():
+        kit = root / "containers"
+        if (kit / "README.md").is_file():
+            payload["skill"]["container_kit"] = str(kit)
+            break
 
     if repo:
         target = _repo(repo)

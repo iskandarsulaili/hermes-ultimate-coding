@@ -523,10 +523,64 @@ def case_name_is_free_of_catalog_collision() -> str:
     return f"{PLUGIN} is free in a {len(names)}-plugin catalog"
 
 
+def case_run_allocation_is_atomic() -> str:
+    """Concurrent `run="new"` calls must never share a run directory.
+
+    Two sessions auditing the same repo would otherwise interleave packets,
+    findings and the baseline inside one run-N — a silent corruption that only
+    shows up as a mysteriously merged report.
+    """
+    import threading
+    import tempfile
+
+    module = MOD
+    root = Path(tempfile.mkdtemp(prefix="sa-race-")) / "ws"
+    repo = root / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.js").write_text("// fixture\n", encoding="utf-8")
+
+    original = module.WORKSPACE_ROOT
+    module.WORKSPACE_ROOT = root
+    try:
+        names: list[str] = []
+        errors: list[str] = []
+
+        def allocate() -> None:
+            try:
+                names.append(module._resolve_run(str(repo), "new", create=True).name)
+            except Exception as exc:  # noqa: BLE001 - reported as a failure below
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=allocate) for _ in range(16)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        module.WORKSPACE_ROOT = original
+
+    assert not errors, f"allocation raised: {errors[:3]}"
+    assert len(names) == 16, f"expected 16 allocations, got {len(names)}"
+    assert len(set(names)) == 16, f"duplicate run directories handed out: {sorted(names)}"
+    return "16 concurrent allocations, 16 distinct run directories, 0 errors"
+
+
+def case_status_names_the_container_kit() -> str:
+    """SKILL.md points at containers/README.md; the installed copy has no such sibling."""
+    module = MOD
+    payload = call("security_audit_status")
+    kit = payload["skill"].get("container_kit")
+    assert kit, "status does not name the container kit path"
+    assert (Path(kit) / "README.md").is_file(), f"container kit path does not exist: {kit}"
+    return f"container kit at {kit}"
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
     ("status reports readiness", case_status_reports_readiness),
+    ("status names the container kit", case_status_names_the_container_kit),
+    ("run allocation is atomic", case_run_allocation_is_atomic),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),
     ("advise plans a real audit", case_advise_plans_a_real_audit),
