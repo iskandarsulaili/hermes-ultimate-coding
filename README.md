@@ -416,7 +416,22 @@ without changing content. Tools that spend LLM tokens (`dsh_run`,
 `agents_delegate`, `planning_trigger`) are skipped unless `COVER_SPEND=1`. If
 the server dies mid-sweep the harness attributes it to the call that caused it,
 respawns, and continues rather than reporting phantom failures for everything
-queued behind it.
+queued behind it. The security-audit section builds its own throwaway git repo
+and drives 13 of the 14 tools (`delegate` is guarded there by design), so the
+sweep covers the audit chain end to end.
+
+```bash
+"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py
+HERMES_SECURITY_AUDIT_FULL_TEST=1 "$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py
+```
+
+12 checks on the security-audit plugin, every one of them driven through
+Hermes' own call shape (`handler(args_dict) -> str`) rather than by calling the
+handler directly — which is how the two contract bugs behind it were found. It
+runs a real audit chain on a throwaway repo (plan → reviewer reply → merge →
+cross-unit → final report), a diff review that blocks on a planted defect and
+then passes once the baseline knows it, the five refusal paths, and the vendored
+skill's own 3 suites (all 18 with `FULL_TEST=1`).
 
 ## 🧠 MoA Preset — max-think-def-output
 

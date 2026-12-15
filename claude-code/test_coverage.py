@@ -562,8 +562,9 @@ def main() -> int:
             fh.write("\n// touched for the diff review probe\n")
 
         run("security_audit_status", {}, timeout=180)
-        run("security_audit_selftest", {"files": ["safe-open.test.cjs", "unit-review/plan-units.test.cjs"]},
-            timeout=300)
+        # No `files`: all 18 suites, and the two that need the repo layout are
+        # skipped-and-named when only the installed copy exists.
+        run("security_audit_selftest", {}, timeout=600)
         run("security_audit_advise", {"repo": sa_repo, "as_json": True}, timeout=180)
         planned = run("security_audit_plan_units", {"repo": sa_repo, "run": "new"}, timeout=180)
 

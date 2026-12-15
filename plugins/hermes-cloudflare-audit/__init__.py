@@ -64,6 +64,7 @@ DEPENDENCIES: stdlib only, plus Node ≥ 18 on the host (resolved, not assumed).
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -233,12 +234,20 @@ def _node() -> tuple:
 
 # ── Skill resolution ──────────────────────────────────────────────────────
 def _repo_root_candidates() -> List[Path]:
-    """Where the pack's repository may live (env override, installer default, plugin layout)."""
+    """Where the pack's repository may live (env override, installer default, a manual clone, plugin layout).
+
+    The installer puts the clone at ``<HERMES_HOME>/hermes-ultimate-coding``, but a
+    hand clone (this machine, for one) sits at ``~/hermes-ultimate-coding`` — and the
+    installed plugin cannot see its own repo through ``__file__`` because it runs
+    from ``~/.hermes/plugins``. Missing that root silently downgrades ``selftest``
+    to the installed copy, where two upstream suites cannot pass.
+    """
     roots: List[Path] = []
     explicit = _env("HERMES_SECURITY_AUDIT_REPO")
     if explicit:
         roots.append(Path(explicit).expanduser())
     roots.append(HERMES_HOME / "hermes-ultimate-coding")
+    roots.append(HOME / "hermes-ultimate-coding")
     # <repo>/plugins/hermes-cloudflare-audit/__init__.py → two levels up.
     roots.append(Path(__file__).resolve().parents[2])
     return roots
@@ -1624,6 +1633,11 @@ def _h_selftest(files: Optional[List[str]] = None, timeout_s: int = 900) -> Dict
                            "path and were skipped because the pack checkout is not present. "
                            "Run from the repo (or pass files=...) to include them.")
     if total_fail:
+        # A structured failure must look like one: a payload with only `ok: false`
+        # is read as success by harnesses that classify on an `error` key, which is
+        # how a red suite passed the coverage sweep.
+        payload["error"] = "vendored_tests_failed"
+        payload["message"] = f"{total_fail} assertion(s) failed in the vendored tree"
         payload["hint"] = ("A failing vendored suite means the tree was edited or the Node "
                            "version is outside what upstream supports. Re-run "
                            "tools/verify-security-audit-vendor.sh and read "
@@ -1663,6 +1677,54 @@ def _h_runs(repo: Optional[str] = None) -> Dict[str, Any]:
 
 
 # ── Registration ──────────────────────────────────────────────────────────
+def _as_tool_result(result: Any) -> str:
+    """Serialise a handler payload for the Hermes registry.
+
+    ``tools/registry.py::_normalize_handler_result`` accepts a string (or the
+    multimodal envelope) and turns anything else into
+    ``tool_error("Tool handler returned unsupported result type: dict")``. Every
+    handler here builds a structured payload, so the JSON encoding happens once, at
+    the registration boundary: the handlers stay plain dicts (directly testable),
+    and the runtime receives what it can slice, size and persist.
+    """
+    if isinstance(result, str):
+        return result
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)
+    except (TypeError, ValueError) as exc:  # pragma: no cover - defensive
+        return json.dumps({
+            "ok": False,
+            "error": "unserializable_result",
+            "message": f"{type(result).__name__}: {exc}",
+        }, ensure_ascii=False)
+
+
+def _call_handler(handler: Callable[..., Dict[str, Any]], args: Any,
+                  context: Dict[str, Any]) -> Dict[str, Any]:
+    """Call a keyword-signature handler the way Hermes calls it.
+
+    The registry dispatches ``handler(args_dict, **context_kwargs)`` — a single
+    POSITIONAL args dict, plus whatever context kwargs the dispatcher injects
+    (task_id, session_id, …). The handlers here take named parameters, so the two
+    shapes are reconciled once, here, and unknown context keys are dropped instead
+    of raising TypeError.
+    """
+    payload: Dict[str, Any] = {}
+    if isinstance(args, dict):
+        payload.update(args)
+    payload.update(context or {})
+    try:
+        signature = inspect.signature(handler)
+    except (TypeError, ValueError):  # pragma: no cover - builtins
+        return handler(**payload)
+    params = signature.parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return handler(**payload)
+    allowed = {name for name, p in params.items()
+               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    return handler(**{k: v for k, v in payload.items() if k in allowed})
+
+
 def register(ctx: Any) -> Dict[str, str]:
     """Register the security-audit tools and the /security-audit command."""
 
@@ -1671,6 +1733,14 @@ def register(ctx: Any) -> Dict[str, str]:
         return {"name": name, "description": description,
                 "parameters": {"type": "object", "properties": properties,
                                **({"required": required} if required else {})}}
+
+    def _wrap(handler: Callable[..., Dict[str, Any]]) -> Callable[..., str]:
+        """Adapt a handler to Hermes' tool contract: ``(args, **ctx) -> str``."""
+        def wrapper(*call_args: Any, **call_kwargs: Any) -> str:
+            args = call_args[0] if call_args else None
+            return _as_tool_result(_call_handler(handler, args, call_kwargs))
+        wrapper.__name__ = getattr(handler, "__name__", "handler")
+        return wrapper
 
     ctx.register_tool(
         name="security_audit_status", toolset="security-audit",
@@ -1682,7 +1752,7 @@ def register(ctx: Any) -> Dict[str, str]:
             "context file, lockfiles, container signs and prior audit runs. Start here before "
             "any audit. Read-only, no subprocess beyond `node --version`.",
             {"repo": {"type": "string", "description": "Repository to inspect (default: the project root)"}}),
-        handler=_h_status)
+        handler=_wrap(_h_status))
 
     ctx.register_tool(
         name="security_audit_advise", toolset="security-audit",
@@ -1704,7 +1774,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "symlinks": {"type": "string", "enum": ["accept", "skip"],
                           "description": "The operator's one answer about tracked symlinks"},
              "timeout_s": {"type": "integer", "description": "Timeout seconds (default 300)"}}),
-        handler=_h_advise)
+        handler=_wrap(_h_advise))
 
     ctx.register_tool(
         name="security_audit_plan_units", toolset="security-audit",
@@ -1729,7 +1799,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "budget": {"type": "integer", "description": "Tool-call budget stated in the instructions (default 12)"},
              "symlinks": {"type": "string", "enum": ["accept", "skip"]},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_plan_units)
+        handler=_wrap(_h_plan_units))
 
     ctx.register_tool(
         name="security_audit_merge_units", toolset="security-audit",
@@ -1754,7 +1824,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "verdicts": {"type": "string", "description": "Dir of second-check replies (check-001.json…)"},
              "check_severity": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_merge_units)
+        handler=_wrap(_h_merge_units))
 
     ctx.register_tool(
         name="security_audit_cross_unit", toolset="security-audit",
@@ -1779,7 +1849,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "advisories": {"type": "string", "description": "deps.json: reachability items instead of audit items"},
              "dep_sources": {"type": "string", "description": "deps.json of the sources unpacked for reachability"},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_cross_unit)
+        handler=_wrap(_h_cross_unit))
 
     ctx.register_tool(
         name="security_audit_final_report", toolset="security-audit",
@@ -1795,7 +1865,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "also": {"type": "array", "items": {"type": "string"},
                       "description": "Other audit dirs of the same repo (repeated runs)"},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_final_report)
+        handler=_wrap(_h_final_report))
 
     ctx.register_tool(
         name="security_audit_scan_deps", toolset="security-audit",
@@ -1813,7 +1883,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "fetch_sources": {"type": "string", "description": "Download+unpack advisory sources here (network)"},
              "approve_network": {"type": "boolean", "description": "The operator approved the network steps"},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_scan_deps)
+        handler=_wrap(_h_scan_deps))
 
     ctx.register_tool(
         name="security_audit_diff_packet", toolset="security-audit",
@@ -1839,7 +1909,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "no_line_numbers": {"type": "boolean"},
              "symlinks": {"type": "string", "enum": ["accept", "skip"]},
              "timeout_s": {"type": "integer"}}),
-        handler=_h_diff_packet)
+        handler=_wrap(_h_diff_packet))
 
     ctx.register_tool(
         name="security_audit_diff_gate", toolset="security-audit",
@@ -1869,7 +1939,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "verdicts": {"type": "string", "description": "The checker's reply for the second check"},
              "timeout_s": {"type": "integer"}},
             required=["input"]),
-        handler=_h_diff_gate)
+        handler=_wrap(_h_diff_gate))
 
     ctx.register_tool(
         name="security_audit_validate_findings", toolset="security-audit",
@@ -1884,7 +1954,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "repo": {"type": "string", "description": "Check trace/evidence locations against this checkout"},
              "timeout_s": {"type": "integer"}},
             required=["path"]),
-        handler=_h_validate_findings)
+        handler=_wrap(_h_validate_findings))
 
     ctx.register_tool(
         name="security_audit_validate_coverage", toolset="security-audit",
@@ -1900,7 +1970,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "skill": {"type": "string", "description": "Skill dir whose block names are checked"},
              "timeout_s": {"type": "integer"}},
             required=["path"]),
-        handler=_h_validate_coverage)
+        handler=_wrap(_h_validate_coverage))
 
     ctx.register_tool(
         name="security_audit_delegate", toolset="security-audit",
@@ -1922,7 +1992,7 @@ def register(ctx: Any) -> Dict[str, str]:
              "approve": {"type": "boolean", "description": "The operator approved spawning agents"},
              "timeout_s": {"type": "integer"}},
             required=["harness", "packets", "replies", "approve"]),
-        handler=_h_delegate)
+        handler=_wrap(_h_delegate))
 
     ctx.register_tool(
         name="security_audit_selftest", toolset="security-audit",
@@ -1934,7 +2004,7 @@ def register(ctx: Any) -> Dict[str, str]:
             {"files": {"type": "array", "items": {"type": "string"},
                        "description": "Only these test files (default: all)"},
              "timeout_s": {"type": "integer", "description": "Per-file timeout (default 900)"}}),
-        handler=_h_selftest)
+        handler=_wrap(_h_selftest))
 
     ctx.register_tool(
         name="security_audit_runs", toolset="security-audit",
@@ -1944,7 +2014,7 @@ def register(ctx: Any) -> Dict[str, str]:
             "artifacts (plan/report/cross/deps/diff/final), unit count, finding count. Use it "
             "before continuing a run so a later step writes into the run it belongs to.",
             {"repo": {"type": "string"}}),
-        handler=_h_runs)
+        handler=_wrap(_h_runs))
 
     def _cmd_security_audit(args: str = "") -> str:
         """`/security-audit [repo]` — readiness line, and the next command to run."""

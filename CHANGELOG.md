@@ -3,6 +3,48 @@
 Releases are git tags. Behaviour in this file describes what was **verified**, not merely
 what was written — where a fix was found to have failed, that is recorded rather than hidden.
 
+## Unreleased — security audit, and the delivery gaps it exposed
+
+**`hermes-cloudflare-audit`** (14 tools + `/security-audit`): Cloudflare's
+[security-audit skill](https://github.com/cloudflare/security-audit-skill) (MIT, pinned to
+`15939b9e`) vendored byte-identically at `skills/security-audit/` (81 files, 525 upstream
+assertions green), plus deterministic tools for every step: `advise` (which workflow, how many
+agents, how long), `plan_units` / `merge_units` / `cross_unit` / `final_report`, `scan_deps`,
+`diff_packet` / `diff_gate` (the CI merge gate), the two validators, the agent driver and
+`selftest`. Node ≥ 18 is resolved rather than assumed; timeouts kill the whole process group; a
+run gets its own workspace outside the audited repo; the only two steps that leave the machine
+(OSV/registry lookups, spawning reviewer agents) refuse without an explicit approval.
+`docs/SECURITY_AUDIT_PLUGIN_CHECKLIST.md` records the decisions, the measurements and every
+defect found on the way.
+
+### Delivery gaps this work uncovered (both pre-existing, both now closed)
+
+- **Skills were never installed.** `install-ultimate.sh` and `tools/survive.sh` mentioned
+  `skills` zero times, so 4 of the pack's 7 skills were absent from `~/.hermes/skills` and 3
+  had drifted. New `tools/install-skills.sh` force-syncs vendored skills (derived from
+  `docs/vendor/*.sha256`, never a hand-kept list) and installs authored skills only when
+  missing, so a curator-edited install is never overwritten. `--check` reports drift.
+- **A synced plugin was never enabled.** Copying files is not installing: without an entry in
+  `plugins.enabled`, Hermes never registers the plugin. `survive.sh` had no enable step at all,
+  so a plugin delivered on a reboot stayed invisible. New `tools/enable-pack-plugins.sh`
+  (section `[1c]`, shared with the installer) edits config textually, touches only this pack's
+  plugins, matches namespaced entries, and honours `~/.hermes/state/pack-plugins-optout`.
+
+### Fixed: the plugin tool contract
+
+The registry dispatches `handler(args_dict, **context) -> str`. The first version of this plugin
+took keyword arguments and returned dicts, which works when called directly and fails through
+the bridge ("Tool handler returned unsupported result type: dict"), so 10 of 14 tools were
+broken in a real session while the direct-import tests were green. Both shapes are now
+reconciled once at the registration boundary, and the test harness drives handlers in Hermes'
+exact shape.
+
+### Fixed: the plugin name collided with the catalog
+
+`hermes-security-audit` already exists in the Hermes catalog (an unrelated community plugin), so
+`hermes plugins info` described someone else's plugin and ours stayed unenabled. Renamed to
+`hermes-cloudflare-audit`; a test asserts the name is free against the 3,066-entry catalog.
+
 ## v1.3.0 — 2026-09-19
 
 The durability and honesty release. 77 commits since v1.2.0; 16 plugin toolsets, 103 tools.

@@ -55,6 +55,10 @@ logs/
 # Hermes local
 hermes-local-test/
 
+# Coverage-harness sandboxes (claude-code/test_coverage.py creates one per run inside
+# the repo and removes it in `finally`; a killed run leaves it behind)
+hermes-cov-*/
+
 # Graphify generated artifacts (keep graph.json, ignore auto-generated caches)
 graphify-out/cache/
 

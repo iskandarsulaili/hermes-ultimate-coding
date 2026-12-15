@@ -89,7 +89,8 @@ of a fourth ad-hoc one).
 ### B3 — Wiring and docs — DONE
 
 - [x] `tools/install-skills.sh` — one entry point for both the installer and survive (they cannot drift). Vendored skills are **derived** (a skill named in `docs/vendor/*.sha256`), force-synced from the repo; authored skills install only when **missing** (an installed copy may carry curator edits); `--check` turns drift into a non-zero exit.
-- [x] `install-ultimate.sh` Step 3b calls it; `tools/survive.sh` section `[1b]` calls it on every run (reboot / `hermes update` / fresh machine all converge).
+- [x] `tools/enable-pack-plugins.sh` — the missing half of delivery: a synced plugin that is absent from `plugins.enabled` never registers. Scoped to this pack's plugins, honours an opt-out file, edits config textually (186 ms, no gateway reload), `--check` reports drift.
+- [x] `install-ultimate.sh` Step 3b + Step 5b call those scripts; `tools/survive.sh` sections `[1b]` + `[1c]` call them on every run (reboot / `hermes update` / fresh machine all converge).
 - [x] Proved idempotent: first run installed 4 missing skills + force-synced the vendored one; second run `--check` → **no drift**, exit 0.
 - [x] `hermes skills list` shows `security-audit` (local, enabled); `skill_view("security-audit")` loads 39,811 chars, and `skill_view("security-audit", file_path="UNIT-REVIEW.md")` resolves a linked file (63,963 chars).
 - [x] Plugin inventory regenerated: `tools/hermes-plugin-sync.py` → **21 plugins / 183 tools** (was 20/169; +14 = 183), mirrored into `SOUL.md` + `AGENTS.md`.
@@ -103,7 +104,7 @@ of a fourth ad-hoc one).
 - [x] Full pipeline E2E on a real repo with known defects: 2 findings (2 high), baseline + report.md + SARIF, second check 2 confirmed, cross-unit merged, FINAL-REPORT.md naming its gaps, `validate_coverage` PASS on the example ledger.
 - [x] Diff review E2E: packet 28,410 bytes, gate exit **1** (1 high, blocking) with markdown + SARIF 2.1.0 + Code Quality + JSON; then the same change with a baseline → packet carries `## Known findings` + the finding id, gate exit **0**, `known: 2, known_unlisted: 0`.
 - [x] `hermes plugins validate` + `sync_plugin_capabilities --dry-run` clean.
-- [x] Repo-wide coverage harness (`claude-code/test_coverage.py`) extended with a 12-call security-audit section (`delegate` guarded by design, its refusal asserted in the test file) — see §6 for the run result.
+- [x] Repo-wide coverage harness (`claude-code/test_coverage.py`) extended with a security-audit section: **exposed 188 | exercised 117 | OK 109 | backend-absent 3 | guarded 5 | FAIL 0**, every one of the 13 unguarded security-audit tools OK, `selftest` 77.7 s from the repo tree. `delegate` is guarded by design there; its refusal and a real run are asserted in the test file.
 
 ### B5 — Commit and push
 
@@ -134,7 +135,7 @@ of a fourth ad-hoc one).
 | # | Risk / decision | Resolution |
 |---|---|---|
 | R1 | Guard verdict `dangerous` could block install | Install by copy (installer/survive), not `hermes skills install`; loader quarantine is project-tier only; `status` reports the verdict so an operator sees it rather than discovering it later. |
-| R2 | Tests resolving `examples/` relatively | Vendor `examples/sparse-checkout` at repo root, exactly upstream's layout; no path edits. |
+| R2 | Tests resolving `examples/` relatively | Vendor `examples/sparse-checkout` at repo root, exactly upstream's layout; no path edits. Two suites resolve it as `../../examples` and `../../../examples`, so `selftest` runs against the **repo** tree (`source: repo`) and skips those two, naming them, when only the installed copy exists. |
 | R3 | Upstream upgrades could silently diverge | Pinned commit + sha256 manifest + `selftest` + `verify-security-audit-vendor.sh`; sync procedure documented; vendored files never edited. |
 | R4 | `containers/` at repo root is a new top-level dir | Required: `SKILL.md` says "containers/README.md in the repository of this skill". Documented in README so it does not look stray. |
 | R5 | Installed authored skills differ from the repo (curator edits) | Only the vendored skill is force-synced; authored skills install only when absent, otherwise reported as "kept local" with the `--force` escape. |
@@ -142,13 +143,18 @@ of a fourth ad-hoc one).
 | R7 | Network/spawn steps in tools | `approve_network` / `approve` flags; defaults refuse, matching the skill's own contract. |
 | R8 | Long runs could hit tool timeouts | Per-call `timeout_s` (default 300, max 3600) and process-group kill so nothing is orphaned. |
 | R9 | One private import (`tools.skills_guard`) for the guard verdict | Lazy, in one function, fail-soft (`available: false` + reason); every tool keeps working if a Hermes release moves it. Hermes' public `hermes skills audit` only covers hub-installed skills, so nothing public answers this for a local skill. Surfaced by `hermes plugins validate` as an informational warning, not a failure. |
-| R10 | Two findings formats (`findings.json`) | The six-phase file is an array of records; the unit-review file is an object. The validator now recognises the object and refuses it with the right instruction instead of emitting `$: expected array, got object`. |
+| R10 | Two findings formats (`findings.json`) | The six-phase file is an array of records; the unit-review file is an object. The validator recognises the object and refuses it with the right instruction instead of emitting `$: expected array, got object`. |
+| R11 | **Plugin name taken in the Hermes catalog** | The pack first shipped as `hermes-security-audit`, which is **already a community plugin** (github.com/dafka007). With a colliding name, `hermes plugins info` answered with the other author's metadata and the loader left ours unenabled. Renamed to **`hermes-cloudflare-audit`**; `claude-code/test_security_audit.py` now asserts the name is free in `~/.hermes/cache/plugin-catalog.json` (3,066 entries) so it cannot recur. |
+| R12 | **A synced plugin was never enabled** | `tools/survive.sh` copied plugin files but had no enable step, so a plugin delivered on a reboot/cron stayed out of `plugins.enabled` and its tools never appeared — exactly what happened here. Added `tools/enable-pack-plugins.sh` (section `[1c]`), shared with the installer; it edits config textually, touches only this pack's plugins, matches namespaced entries (`observability/langfuse`), and honours an opt-out list at `~/.hermes/state/pack-plugins-optout`. `hermes plugins enable` was rejected for this path: it reloads the gateway inline and blocked >60 s for one plugin. |
+| R13 | **Tool contract: `handler(args_dict, **ctx) -> str`** | The registry dispatches one POSITIONAL args dict plus injected context kwargs, and rejects a non-string return (`"Tool handler returned unsupported result type: dict"`). My first version took keyword parameters and returned dicts: 10/14 tools failed through the bridge while every direct-import test passed. Both are now reconciled once at the registration boundary (`_wrap` + `_call_handler` + `_as_tool_result`), and `claude-code/test_security_audit.py::call()` drives handlers in Hermes' exact shape so this class cannot come back. |
+| R14 | **A loaded machine can fake a red suite** | `node --test` forks one child per file; under load a fork can fail with EAGAIN and the suite reports a failure that is not an assertion. `selftest` retries such a file once and records `retried: true` rather than declaring the vendored tree broken. |
 
 ## 6. Benchmarks (measured on this machine, 2026-12-15)
 
 | Measurement | Result |
 |---|---|
-| Upstream suites (from the vendored copy) | 18 files, **525 assertions, 0 failures**, ~40 s total (Node 26.12.1) |
+| Upstream suites (from the vendored copy) | 18 files, **525 assertions, 0 failures**, ~40 s for the whole set | 
+| `security_audit_selftest` (all 18, from the repo tree) | **525 pass / 0 fail in 77.9 s** (`source: repo`) |
 | `advise` — hermes-ultimate-coding (this pack) | 83 units / 523 files, 131 agents, 2.3 h est., **2.4 s** |
 | `advise` — PerhapsAnotherWay-server (PAW) | 916 units / 7,642 files, 1,232 agents, 21.5 h est., **16.6 s** |
 | `advise` — fixture (3 files) | 1 unit, 7 agents, **~0.2 s** |
@@ -158,7 +164,10 @@ of a fourth ad-hoc one).
 | Plugin tool latency (first call, cold) | `status` 1,644 ms — dominated by the one-off skill-guard scan, then cached for the session |
 | Guard verdict on the vendored tree | `dangerous`, 20 findings, `blocks_loading: false` |
 | Skills install idempotency | run 1: 4 installed + 1 synced; run 2 `--check`: **no drift** |
+| Plugin enablement | 186 ms for one plugin via config edit; `--check` on a clean tree: "every installed pack plugin is enabled" |
 | Inventory after install | 21 plugins / 183 tools (was 20 / 169) |
+| Registry test | 12/12 cases (incl. a catalog-collision guard and a full pipeline E2E) |
+| Repo-wide bridge sweep (`test_coverage.py`) | **exposed 188 · exercised 117 · OK 109 · backend 3 · guarded 5 · FAIL 0**; all 13 unguarded audit tools OK |
 
 ## 7. Verification log
 
@@ -178,15 +187,19 @@ skill_view("security-audit")                                              → 39
 skill_view("security-audit", file_path="UNIT-REVIEW.md")                  → 63,963 chars
 
 # the plugin is valid and declares exactly what it registers
-hermes plugins validate ~/.hermes/plugins/hermes-cloudflare-audit            → Validation passed
+hermes plugins validate ~/.hermes/plugins/hermes-cloudflare-audit           → Validation passed
 python3 tools/sync_plugin_capabilities.py --dry-run                        → 0 manifests would change
 
-# every tool through the real registry
-"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 11/11 passed
+# every tool through the real registry, in Hermes' own call shape
+"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 12/12 passed
+
+# the same tools through the MCP bridge a real session uses
+"$(tools/hermes-runtime-python.sh)" claude-code/test_coverage.py           → see §6
 
 # skill delivery is idempotent and survives a fresh shell
 bash tools/install-skills.sh ; bash tools/install-skills.sh --check        → "no drift", exit 0
-bash tools/survive.sh                                                      → [1b] skills synced, exit 0
+bash tools/enable-pack-plugins.sh ; bash tools/enable-pack-plugins.sh --check → "every installed pack plugin is enabled"
+bash tools/survive.sh                                                      → [1b] skills + [1c] enablement, exit 0
 python3 tools/hermes-plugin-sync.py --targets soul agents                  → 21 plugins / 183 tools
 ```
 

@@ -68,6 +68,7 @@ class Recorder:
     def __init__(self):
         self.tools = {}
         self.commands = []
+        self.command_handlers = {}
 
     def register_tool(self, name, toolset=None, schema=None, handler=None, **kw):
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
@@ -80,6 +81,7 @@ class Recorder:
 
     def register_command(self, name=None, description=None, handler=None, **kw):
         self.commands.append(name)
+        self.command_handlers[name] = handler
 
 
 def load():
@@ -114,12 +116,23 @@ def declared_tools() -> list:
 
 
 def call(tool: str, **kwargs):
+    """Invoke a tool exactly the way Hermes does: ``handler(args_dict, **ctx) -> str``.
+
+    This is deliberately NOT a direct call to the handler. The registry passes the
+    arguments as ONE POSITIONAL dict and requires a string back; a handler that
+    takes keyword arguments and returns a dict works when called directly and fails
+    in a real session ("Tool handler returned unsupported result type: dict").
+    Testing through this shape is what catches that.
+    """
     assert tool in REC.tools, f"{tool} is not registered"
     handler = REC.tools[tool]["handler"]
     assert callable(handler), f"{tool} has no handler"
-    result = handler(**kwargs)
-    assert isinstance(result, dict), f"{tool} returned {type(result).__name__}, expected dict"
-    return result
+    raw = handler(dict(kwargs))
+    assert isinstance(raw, str), \
+        f"{tool} returned {type(raw).__name__}; the registry requires a string"
+    payload = json.loads(raw)
+    assert isinstance(payload, dict), f"{tool} did not return a JSON object"
+    return payload
 
 
 # ── fixtures ──────────────────────────────────────────────────────────────
@@ -472,9 +485,16 @@ def case_delegate_runs_a_real_command() -> str:
 
 def case_command_surface() -> str:
     assert "security-audit" in REC.commands, "the command was not registered"
-    text = REC.tools["security_audit_status"]["handler"]
-    assert callable(text), "the status handler is not callable"
-    return "/security-audit registered"
+    handler = REC.command_handlers.get("security-audit")
+    assert callable(handler), "the /security-audit command has no handler"
+    text = handler("")
+    assert isinstance(text, str), f"the command returned {type(text).__name__}, expected str"
+    assert "security-audit" in text, f"unexpected command output: {text[:120]!r}"
+    assert "node" in text, "the command does not report the Node runtime"
+    with_repo = handler("/home/lot399/hermes-ultimate-coding")
+    assert isinstance(with_repo, str) and "target:" in with_repo, \
+        f"the command ignored its argument: {with_repo[:160]!r}"
+    return "/security-audit answers with the readiness line and the next step"
 
 
 def case_name_is_free_of_catalog_collision() -> str:
