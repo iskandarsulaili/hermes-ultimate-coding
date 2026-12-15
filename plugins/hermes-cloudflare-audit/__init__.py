@@ -1144,6 +1144,18 @@ def _h_merge_units(plan: Optional[str] = None, results: Optional[List[str]] = No
         )
     results_dirs = results or [str(run_dir / "results")]
     resolved_results = [_as_dir(r, "results") for r in results_dirs]
+    # `delegate` writes its replies to a directory the caller names, and the natural
+    # name next to a run is replies/. Merge defaulted to results/, so a run driven by
+    # the agent driver had its findings sitting one directory away from where merge
+    # looked, and the merge failed with "empty results". Fall back to a populated
+    # replies/ when the default results/ holds nothing.
+    if not results:
+        default_dir = run_dir / "results"
+        populated = default_dir.is_dir() and any(default_dir.iterdir())
+        replies_dir = run_dir / "replies"
+        if not populated and replies_dir.is_dir() and any(replies_dir.iterdir()):
+            resolved_results = [str(replies_dir)]
+            results_dirs = [str(replies_dir)]
     for directory in resolved_results:
         if directory and not any(Path(directory).iterdir()):
             raise SecurityAuditError(
@@ -1628,6 +1640,33 @@ def _h_validate_coverage(path: Optional[str] = None, repo: Optional[str] = None,
     }
 
 
+_PACKET_MARKER_RE = re.compile(r"^(=== (?!END OF)[A-Z0-9 _-]*DATA ===)\s*$", re.M)
+
+
+def _detect_packet_marker(packet_dir: str) -> Optional[str]:
+    """The line a packet uses to separate the reviewer's brief from the change data.
+
+    `run-agents.cjs` requires `--marker` and the line differs per review type
+    (`=== REVIEW DATA ===` for a unit packet, `=== CHANGE DATA ===` for a diff
+    packet). Asking the caller for it made every delegate call that did not know the
+    convention fail with the driver's own usage error, so it is read from the packets —
+    by majority, so a directory that happens to hold one stray packet of the other kind
+    cannot hand the driver the wrong line.
+    """
+    seen: Dict[str, int] = {}
+    for path in sorted(Path(packet_dir).glob("*.md"))[:8]:
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        match = _PACKET_MARKER_RE.search(text)
+        if match:
+            seen[match.group(1)] = seen.get(match.group(1), 0) + 1
+    if not seen:
+        return None
+    return max(seen.items(), key=lambda item: item[1])[0]
+
+
 @_safe
 def _h_delegate(harness: Optional[str] = None, packets: Optional[str] = None,
                 replies: Optional[str] = None, repo: Optional[str] = None,
@@ -1665,6 +1704,28 @@ def _h_delegate(harness: Optional[str] = None, packets: Optional[str] = None,
         )
     args: List[str] = ["--harness", harness, "--packets", packets_dir,
                        "--replies", replies_dir, "--repo", target]
+    # The driver requires a model for every real harness (only --harness command, which
+    # names its own command line, does not). Leaving it optional meant a caller got the
+    # driver's terse "--model is required" after paying for the setup.
+    if harness != "command" and not model:
+        raise SecurityAuditError(
+            "model_required",
+            f"harness={harness} needs model=<the reviewer model>.",
+            "Reviewer quality and cost both come from this choice; name the model your "
+            "harness uses (for claude: sonnet or opus; for codex: the model id it prints "
+            "with --version; for a gateway: provider/model).",
+        )
+    # The driver requires the marker; the packet already declares it.
+    if not marker:
+        marker = _detect_packet_marker(packets_dir)
+        if not marker:
+            raise SecurityAuditError(
+                "marker_unknown",
+                f"No '=== … DATA ===' line found in the packets under {packets_dir}.",
+                "The driver needs the line that separates the reviewer's brief from the data. "
+                "Pass marker=\"=== REVIEW DATA ===\" (unit packets) or "
+                "\"=== CHANGE DATA ===\" (diff packets).",
+            )
     if marker:
         args.extend(["--marker", marker])
     _flag(args, "--model", model)
@@ -1689,6 +1750,7 @@ def _h_delegate(harness: Optional[str] = None, packets: Optional[str] = None,
         "ok": result.get("exit_code") in (0, 3) and not result.get("timed_out"),
         "repo": target,
         "harness": harness,
+        "marker": marker,
         "packets": len(list(Path(packets_dir).glob("*.md"))) if packets_dir else 0,
         "replies": len(reply_files),
         "reply_files": reply_files[:40],

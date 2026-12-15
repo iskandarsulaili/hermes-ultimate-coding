@@ -824,6 +824,80 @@ def case_diff_gate_rejects_the_packet_as_input() -> str:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def case_node_resolver_rejects_a_bogus_binary() -> str:
+    """`HERMES_SECURITY_AUDIT_NODE` is a hint, not an order.
+
+    An env var pointing at something that is not Node must fall through to a real
+    interpreter, not be trusted (every step would then fail with an opaque error), and
+    a machine with no Node at all must get `node_missing` with a fix, not a traceback.
+    """
+    module = MOD
+    previous = os.environ.get("HERMES_SECURITY_AUDIT_NODE")
+    os.environ["HERMES_SECURITY_AUDIT_NODE"] = "/bin/false"
+    module._node.cache_clear()
+    try:
+        path, version, text = module._node()   # (path, version_tuple, version_text)
+    finally:
+        if previous is None:
+            os.environ.pop("HERMES_SECURITY_AUDIT_NODE", None)
+        else:
+            os.environ["HERMES_SECURITY_AUDIT_NODE"] = previous
+        module._node.cache_clear()
+
+    assert tuple(version) >= (18, 0, 0), f"the resolver accepted a non-Node binary: {text!r}"
+    assert path != "/bin/false", "the bogus NODE path was used anyway"
+    return f"/bin/false rejected, fell through to Node {text} ({path})"
+
+
+def case_delegate_marker_and_model_contract() -> str:
+    """Two driver requirements my tool used to leave to the caller.
+
+    `run-agents.cjs` needs the packet's data marker (which differs between unit and
+    diff packets) and a model for every real harness. Treating both as optional meant
+    a call failed with the driver's terse usage error after the setup was already paid
+    for — I hit both while running a real reviewer.
+    """
+    root = Path(tempfile.mkdtemp(prefix="sa-del-contract-"))
+    try:
+        repo = make_repo(root)
+        agent = root / "agent.sh"
+        agent.write_text("#!/bin/sh\nprintf '%s\\n' '{\"findings\": []}'\n", encoding="utf-8")
+        agent.chmod(0o755)
+        packets = root / "packets"
+        packets.mkdir()
+        (packets / "p001.md").write_text("# prompt\n=== REVIEW DATA ===\nnothing\n",
+                                         encoding="utf-8")
+        replies = root / "replies"
+
+        # 1. no marker: detected from the packet, so the driver gets it anyway
+        detected = call("security_audit_delegate", repo=str(repo), harness="command",
+                        packets=str(packets), replies=str(replies), approve=True,
+                        command=f"{agent} {{prompt_file}}", timeout_s=180)
+        assert detected.get("ok"), f"delegate without marker failed: {detected.get('error')} {detected.get('stderr','')[:200]}"
+        assert detected.get("marker") == "=== REVIEW DATA ===", \
+            f"the marker was not detected and reported: {detected.get('marker')!r}"
+
+        # 2. a real harness needs a model, and must say so before running anything
+        missing = call("security_audit_delegate", repo=str(repo), harness="claude",
+                       packets=str(packets), replies=str(replies), approve=True)
+        assert missing.get("error") == "model_required", \
+            f"a model-less real harness was not refused: {missing.get('error')}"
+
+        # 3. merge finds replies/ when the default results/ is empty
+        planned = call("security_audit_plan_units", repo=str(repo), run="new")
+        run_dir = Path(planned["run_dir"])
+        (run_dir / "replies").mkdir(exist_ok=True)
+        (run_dir / "replies" / "u001.txt").write_text(json.dumps({"findings": []}),
+                                                     encoding="utf-8")
+        merged = call("security_audit_merge_units", repo=str(repo), run=run_dir.name)
+        assert merged.get("ok"), f"merge did not pick up replies/: {merged.get('error')}"
+        assert any(str(d).endswith("replies") for d in (merged.get("results_dirs") or [])), \
+            f"merge did not report which directory it used: {merged.get('results_dirs')}"
+        return "marker detected, model required, replies/ merged"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
@@ -835,6 +909,8 @@ CASES = [
     ("workspace is owner-only", case_workspace_is_owner_only),
     ("symlink needs an explicit decision", case_symlink_decision_is_required),
     ("gate refuses the packet as input", case_diff_gate_rejects_the_packet_as_input),
+    ("node resolver rejects a bogus binary", case_node_resolver_rejects_a_bogus_binary),
+    ("delegate marker + model contract", case_delegate_marker_and_model_contract),
     ("dependency scan gate + OSV", case_dependency_scan_gate_and_network),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),
