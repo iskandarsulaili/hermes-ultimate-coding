@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  Effect-ts functional architecture • LSP code intelligence • Semble semantic code search • Graphify knowledge graph • t/s status bar • Plugin usage indicators • MoA planning trigger • Four-layer agent memory • DeepSeek Harness integration • Anchored Standard tool trajectory • Claude Code support via MCP • Cross-memory between Claude Code and Hermes • Design taste for web pages (tasteskill) • 19 plugins, 169 tools • Stdlib-only core
+  Effect-ts functional architecture • LSP code intelligence • Semble semantic code search • Graphify knowledge graph • t/s status bar • Plugin usage indicators • MoA planning trigger • Four-layer agent memory • DeepSeek Harness integration • Anchored Standard tool trajectory • Claude Code support via MCP • Cross-memory between Claude Code and Hermes • Design taste for web pages (tasteskill) • 21 plugins, 183 tools • Stdlib-only core
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ---
 
-**hermes-ultimate-coding** is the ultimate vibe coding stack for [Hermes AI agent](https://hermes-agent.nousresearch.com). Nineteen plugins, 169 tools. Everything you need to turn Hermes into a self-correcting, codebase-aware AI coding agent — and, via the [MCP bridge](#-claude-code-support--the-mcp-bridge), the same 169 tools inside Claude Code:
+**hermes-ultimate-coding** is the ultimate vibe coding stack for [Hermes AI agent](https://hermes-agent.nousresearch.com). Twenty-one plugins, 183 tools. Everything you need to turn Hermes into a self-correcting, codebase-aware AI coding agent — and, via the [MCP bridge](#-claude-code-support--the-mcp-bridge), the same 183 tools inside Claude Code:
 
 **1. Effect-ts functional architecture** — Typed errors, DI container with cycle detection, structured concurrency via Scope + Fiber. Every operation is composable, typed, and error-tracked. No silent failures.
 
@@ -190,7 +190,7 @@ See which plugin toolsets are being used live in the Hermes TUI status bar, disp
 | **Auto-.gitignore on graph build** | ✓ — appends `graphify-out/` to repo's `.gitignore` | ✗ — no graph at all |
 | **JIT auto-build** | ✓ — graphify builds on first use if missing | ✗ — no graph at all |
 | **Four-layer agent memory** | ✓ — L0-L3 via TencentDB gateway | ✗ |
-| **Auto-setup on fresh machines** | ✓ — all 19 plugins self-bootstrap deps | ✗ |
+| **Auto-setup on fresh machines** | ✓ — all 21 plugins self-bootstrap deps | ✗ |
 
 ## ⚡ Quick Start
 
@@ -204,7 +204,7 @@ See which plugin toolsets are being used live in the Hermes TUI status bar, disp
 ```bash
 git clone https://github.com/iskandarsulaili/hermes-ultimate-coding.git /tmp/hermes-ultimate-coding
 
-# Install all 19 plugins
+# Install all 21 plugins
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-lsp ~/.hermes/plugins/hermes-lsp
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-effect-engine ~/.hermes/plugins/hermes-effect-engine
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-semble ~/.hermes/plugins/hermes-semble
@@ -425,13 +425,15 @@ sweep covers the audit chain end to end.
 HERMES_SECURITY_AUDIT_FULL_TEST=1 "$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py
 ```
 
-12 checks on the security-audit plugin, every one of them driven through
+16 checks on the security-audit plugin, every one of them driven through
 Hermes' own call shape (`handler(args_dict) -> str`) rather than by calling the
 handler directly — which is how the two contract bugs behind it were found. It
 runs a real audit chain on a throwaway repo (plan → reviewer reply → merge →
 cross-unit → final report), a diff review that blocks on a planted defect and
-then passes once the baseline knows it, the five refusal paths, and the vendored
-skill's own 3 suites (all 18 with `FULL_TEST=1`).
+then passes once the baseline knows it, the five refusal paths, the vendored
+skill's own 3 suites (all 18 with `FULL_TEST=1`), and the two failure modes that
+are easy to assume: 16 concurrent run allocations must stay distinct, and a
+timed-out step must report it and leave no grandchild process behind.
 
 ## 🧠 MoA Preset — max-think-def-output
 
@@ -690,7 +692,7 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### The Full Plugin Inventory (19 plugins, 169 tools)
+### The Full Plugin Inventory (21 plugins, 183 tools)
 
 | Plugin | Purpose |
 |--------|---------|
@@ -1056,7 +1058,7 @@ in `[1d]`; for a release it must exit 0.
 | **t/s status bar** | ✓ (Hermes TUI) | ✗ | ✗ |
 | **Four-layer agent memory** | ✓ (TencentDB gateway) | ✗ | ✗ |
 | **Cross-memory (Claude <-> Hermes)** | ✓ (hermes-cross-memory) | ✗ | ✓ (own memory only) |
-| **Auto-setup on fresh machines** | ✓ (all 19 plugins self-bootstrap) | ✗ | ✗ |
+| **Auto-setup on fresh machines** | ✓ (all 21 plugins self-bootstrap) | ✗ | ✗ |
 
 ## 📄 License
 

@@ -188,6 +188,7 @@ PYEOF
 actual_plugins="$(printf '%s' "$counts" | sed -n '1p')"
 actual_tools="$(printf '%s' "$counts" | sed -n '2p')"
 doc_line="$(grep -hoE "[0-9]+ plugins with [0-9]+ tools" "$REPO/AGENTS.md" "$REPO/SOUL.md" 2>/dev/null | head -1)"
+readme_line="$(grep -hoE "[0-9]+ plugins, [0-9]+ tools" "$REPO/README.md" 2>/dev/null | head -1)"
 if [[ -z "$doc_line" ]]; then
     gap "AGENTS.md/SOUL.md carry no inventory line"
 elif [[ -z "$actual_plugins" || -z "$actual_tools" ]]; then
@@ -196,10 +197,23 @@ else
     doc_p="$(printf '%s' "$doc_line" | grep -oE "^[0-9]+")"
     doc_t="$(printf '%s' "$doc_line" | grep -oE "[0-9]+ tools" | grep -oE "^[0-9]+")"
     if [[ "$doc_p" == "$actual_plugins" && "$doc_t" == "$actual_tools" ]]; then
-        ok "docs say $doc_p plugins / $doc_t tools — registry agrees"
+        ok "AGENTS/SOUL say $doc_p plugins / $doc_t tools — registry agrees"
     else
-        gap "docs say $doc_p/$doc_t but the live registry has $actual_plugins/$actual_tools"
+        gap "AGENTS/SOUL say $doc_p/$doc_t but the live registry has $actual_plugins/$actual_tools"
         [[ $QUIET -eq 0 ]] && echo "      regenerate: python3 tools/hermes-plugin-sync.py --targets soul agents"
+    fi
+    # README drifts on its own (it is written by hand, not generated): it claimed
+    # 19 plugins / 169 tools in three places after the pack had 21 / 183.
+    if [[ -z "$readme_line" ]]; then
+        gap "README.md carries no '<N> plugins, <M> tools' inventory line"
+    else
+        readme_p="$(printf '%s' "$readme_line" | grep -oE "^[0-9]+")"
+        readme_t="$(printf '%s' "$readme_line" | grep -oE "[0-9]+ tools" | grep -oE "^[0-9]+")"
+        if [[ "$readme_p" == "$actual_plugins" && "$readme_t" == "$actual_tools" ]]; then
+            ok "README says $readme_p plugins / $readme_t tools — registry agrees"
+        else
+            gap "README says $readme_p/$readme_t but the live registry has $actual_plugins/$actual_tools"
+        fi
     fi
 fi
 

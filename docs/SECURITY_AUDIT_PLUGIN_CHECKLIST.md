@@ -61,7 +61,7 @@ Four layers, each useful alone:
 | Skill (knowledge) | `skills/security-audit/` + `examples/` + `containers/` | The method: workflows, 11 attack-class domains, reviewer contracts, validators, container kit. Loaded by Hermes as a skill; the identical tree works in Claude Code / OpenCode / Codex. |
 | Plugin (deterministic tools) | `plugins/hermes-cloudflare-audit/` | 14 tools wrapping every CLI step with Node resolution, timeouts, JSON parsing, workspace allocation and network/spawn approvals — so the agent never hand-writes shell glue. |
 | Wiring (delivery) | `tools/install-skills.sh`, `install-ultimate.sh`, `tools/survive.sh` | Installs/syncs the vendored skill into `~/.hermes/skills/`, installs missing authored skills, checks Node, and keeps it current on reboot/update/fresh machine. |
-| Proof | `claude-code/test_security_audit.py`, `tools/verify-security-audit-vendor.sh`, this doc | Every tool exercised through the real Hermes registry; upstream suites re-run; end-to-end pipeline on real repositories with timed output. |
+| Proof | `claude-code/test_security_audit.py`, `claude-code/test_rea_taste_meet.py`, `tools/verify-security-audit-vendor.sh`, `tools/verify-pack-completeness.sh`, this doc | Every tool exercised through the real Hermes registry; upstream suites re-run; end-to-end pipeline on real repositories with timed output; one gate that fails if any of it drifts. |
 
 Reuse: the plugin builds on `plugins/_shared/procs.py` (`popen_supervised` /
 `kill_tree` — process-group kill so a timeout cannot orphan a node subtree) and
@@ -99,7 +99,7 @@ of a fourth ad-hoc one).
 ### B4 — Verification and benchmarks — DONE (measured)
 
 - [x] Vendored copy: 18/18 suites, 525/525 assertions, 0 failures.
-- [x] `claude-code/test_security_audit.py`: **11/11 cases** through the real registry — registration/manifest parity, readiness, pin, selftest, advise, unit pipeline E2E (plan → reply → merge → second pass dedupe → cross-unit → final report), diff gate (blocking on a planted defect, then passing on the same defect once the baseline knows it), both validators, five refusal paths, delegate with a real command.
+- [x] `claude-code/test_security_audit.py`: **16/16 cases** through the real registry — registration/manifest parity, readiness, pin, selftest, advise, unit pipeline E2E (plan → reply → merge → second pass dedupe → cross-unit → final report), diff gate (blocking on a planted defect, then passing on the same defect once the baseline knows it), both validators, five refusal paths, delegate with a real command.
 - [x] `advise` on three real repositories (see §6).
 - [x] Full pipeline E2E on a real repo with known defects: 2 findings (2 high), baseline + report.md + SARIF, second check 2 confirmed, cross-unit merged, FINAL-REPORT.md naming its gaps, `validate_coverage` PASS on the example ledger.
 - [x] Diff review E2E: packet 28,410 bytes, gate exit **1** (1 high, blocking) with markdown + SARIF 2.1.0 + Code Quality + JSON; then the same change with a baseline → packet carries `## Known findings` + the finding id, gate exit **0**, `known: 2, known_unlisted: 0`.
@@ -166,7 +166,7 @@ of a fourth ad-hoc one).
 | Skills install idempotency | run 1: 4 installed + 1 synced; run 2 `--check`: **no drift** |
 | Plugin enablement | 186 ms for one plugin via config edit; `--check` on a clean tree: "every installed pack plugin is enabled" |
 | Inventory after install | 21 plugins / 183 tools (was 20 / 169) |
-| Registry test | 12/12 cases (incl. a catalog-collision guard and a full pipeline E2E) |
+| Registry test | 16/16 cases (incl. catalog-collision, merge-race and timeout-kill proofs) |
 | Repo-wide bridge sweep (`test_coverage.py`) | **exposed 188 · exercised 117 · OK 109 · backend 3 · guarded 5 · FAIL 0**; all 13 unguarded audit tools OK |
 
 ## 7. Verification log
@@ -191,7 +191,7 @@ hermes plugins validate ~/.hermes/plugins/hermes-cloudflare-audit           → 
 python3 tools/sync_plugin_capabilities.py --dry-run                        → 0 manifests would change
 
 # every tool through the real registry, in Hermes' own call shape
-"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 12/12 passed
+"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 16/16 passed
 
 # the same tools through the MCP bridge a real session uses
 "$(tools/hermes-runtime-python.sh)" claude-code/test_coverage.py           → see §6
