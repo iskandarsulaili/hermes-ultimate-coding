@@ -799,6 +799,31 @@ def case_symlink_decision_is_required() -> str:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def case_diff_gate_rejects_the_packet_as_input() -> str:
+    """Passing the packet where a reviewer reply belongs must be named as such.
+
+    Both files live in the same directory, and the CLI's own answer to that mistake is
+    "reviewer output missing or malformed" — true, and useless for fixing it. This test
+    is the trap I hit while battle-testing the real-repo flow.
+    """
+    root = Path(tempfile.mkdtemp(prefix="sa-gate-mixup-"))
+    try:
+        repo = make_repo(root, with_change=True)
+        # with_change leaves the change UNCOMMITTED, so the range must name the worktree.
+        packet = call("security_audit_diff_packet", repo=str(repo), base="HEAD",
+                      head="WORKTREE", run="new")
+        assert packet.get("ok") and not packet.get("nothing_to_review"), \
+            f"packet failed: {packet.get('error') or packet.get('hint')}"
+        result = call("security_audit_diff_gate", repo=str(repo), run="latest",
+                      input=(packet.get("packet") or {}).get("path"))
+        assert result.get("error") == "input_is_packet", \
+            f"the gate did not name the mix-up: {result.get('error') or result.get('exit_meaning')}"
+        assert "reviewer" in (result.get("hint") or "").lower(), "the hint does not say what to pass"
+        return "packet rejected by name, with the reply path in the hint"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
@@ -809,6 +834,7 @@ CASES = [
     ("timeout kills the process group", case_timeout_kills_the_process_group),
     ("workspace is owner-only", case_workspace_is_owner_only),
     ("symlink needs an explicit decision", case_symlink_decision_is_required),
+    ("gate refuses the packet as input", case_diff_gate_rejects_the_packet_as_input),
     ("dependency scan gate + OSV", case_dependency_scan_gate_and_network),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),

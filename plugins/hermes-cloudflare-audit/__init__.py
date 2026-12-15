@@ -1445,6 +1445,17 @@ def _h_diff_packet(repo: Optional[str] = None, base: Optional[str] = None,
         payload.update({"ok": False, "error": "symlink_decision_required",
                         "hint": "Call again with symlinks='accept' or symlinks='skip'."})
         return payload
+    if result.get("exit_code") == EXIT_NOTHING_TO_REVIEW:
+        # Same contract as plan_units: an empty change is an answer, not a failure. A
+        # bare ok:false with no output left the caller guessing whether the tool broke.
+        payload.update({
+            "ok": True,
+            "nothing_to_review": True,
+            "hint": ("The change has no reviewable files (docs, tests and generated files are "
+                     "listed but not sent to a reviewer). Widen the range, or pass head=\"WORKTREE\" "
+                     "to review uncommitted work."),
+        })
+        return payload
     payload["ok"] = bool(result.get("ok"))
     if coverage_gap:
         payload["hint"] = ("The packet does not hold every changed line (coverage in the meta "
@@ -1478,6 +1489,22 @@ def _h_diff_gate(input: Optional[str] = None, meta: Optional[str] = None,
             "no_input", "diff_gate needs input=<the reviewer's JSON reply>.",
             "Review the packet with one read-only agent and pass its reply; the gate accepts "
             "the JSON object, text that contains it, or an agent CLI's JSON envelope.",
+        )
+    # The packet and the reviewer's reply are both files in the same directory, and
+    # handing the packet over produced "reviewer output missing or malformed" — a true
+    # statement that says nothing about the mistake. Name it instead.
+    try:
+        head = Path(input_path).read_text(encoding="utf-8", errors="ignore")[:4000]
+    except OSError:
+        head = ""
+    if ("=== CHANGE DATA ===" in head
+            or head.lstrip().startswith("# Security review of one change")):
+        raise SecurityAuditError(
+            "input_is_packet",
+            f"{input_path} is the review packet, not a reviewer's reply.",
+            "Send the packet to one read-only reviewer, save its JSON reply, and pass that. "
+            f"The packet to review is here; the reply belongs in {diff_dir} (for example "
+            "reviewer-1.json), then call security_audit_diff_gate with input=<that file>.",
         )
     markdown_path = Path(markdown).expanduser() if markdown else diff_dir / "review.md"
     sarif_path = Path(sarif).expanduser() if sarif else diff_dir / "review.sarif"

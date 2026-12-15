@@ -7,6 +7,12 @@
 #
 #   <plugin>: <validator rule> — <why it is accepted>; <what a real fix would be>
 #
-# Remove a line the moment the plugin stops needing it: the gate will then fail until
-# the finding is gone, which is the point.
-hermes-moa-trigger: no core override — wraps agent.moa_loop.build_moa_facade to keep a handle on live MoA facades so /moa-flush can invalidate the turn-scoped reference cache; Hermes exposes no public "facade created" hook, and the wrap is a tracking shim, not behaviour the plugin owns; a real fix is a public facade-tracking hook in core, tracked as an upstream ask rather than a silent patch.
+# Remove a line the moment the plugin stops needing it: the gate then fails until the
+# finding is gone, which is the point.
+#
+# Both entries below are the same finding: Hermes' public plugin surface has no hook for
+# what these two plugins do, so they wrap core functions at register() time. That is a
+# gap in the public surface as much as in the plugins — worth raising upstream, because
+# every such wrap can break on any release (which is exactly what the rule protects).
+hermes-moa-trigger: no core override — wraps agent.moa_loop.build_moa_facade to keep a handle on live MoA facades so /moa-flush can invalidate the turn-scoped reference cache; no public "facade created" hook exists, and the wrap is a tracking shim, not behaviour the plugin owns; the real fix is a public facade-tracking hook in core.
+hermes-tps: no core override — wraps agent.auxiliary_client.call_llm and agent.moa_loop.call_llm to account tokens, role, retries and failures for the TPS indicator, and HermesCLI._get_status_bar_* to contribute one status-bar segment; Hermes exposes no public usage-accounting hook and no public status-bar segment API, so both need a core hook before this can be removed.
