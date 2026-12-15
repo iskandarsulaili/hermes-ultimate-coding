@@ -980,16 +980,26 @@ marker, not commit SHA, and verifies the **outcome** — `git cherry-pick --no-c
 ### Verify the pack
 
 ```bash
+bash tools/verify-pack-completeness.sh                           # the completeness gate (7 checks)
+bash tools/verify-pack-completeness.sh --validate                # + hermes plugins validate, each
 bash tools/survive.sh --check                                    # stack health
 python3 tools/searxng_engine_tune.py --probe                     # per-engine live yield
 python3 claude-code/test_lsp.py                                  # LSP suite
 python3 claude-code/test_bridge.py                               # MCP bridge suite (34 checks)
+python3 claude-code/test_security_audit.py                       # security-audit suite (14 checks)
 python3 tools/plugin_usage.py                                    # activity tracking
 hermes plugins validate plugins/hermes-taste                     # manifest + declared-tool gate
 python3 plugins/hermes-taste/tests/test_hermes_taste.py           # taste suite (39 checks, real Chrome)
 python3 tools/taste_flag_audit.py                                 # every CLI flag must be typed (drift gate)
 python3 tools/taste_benchmark.py --browser                        # per-tool cold/warm timings
 ```
+
+`verify-pack-completeness.sh` is the one command that answers "is anything in here
+shipped but inert?": manifest↔registration parity, installed, **enabled** (a copied
+plugin that is not in `plugins.enabled` never registers — that failure mode cost a
+plugin its entire toolset), skills current, vendored integrity, stub markers, and
+the documented inventory against the live registry. `survive.sh` runs it advisory
+in `[1d]`; for a release it must exit 0.
 
 ### Known limits (deliberate, not defects)
 

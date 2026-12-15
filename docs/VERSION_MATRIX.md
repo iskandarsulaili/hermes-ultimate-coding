@@ -11,6 +11,8 @@ the 2026-09-19 version sweep. Verified by running the tools, not by reading vers
 | @tobilu/qmd (npm) | 2.8.3 | 2.8.3 | already current |
 | omniroute (npm) | 3.8.50 | 3.8.50 | already current |
 | rea-agents (npm) | 6.4.0 (npx cache) | 6.4.0 | release verified; main tree built locally for the 153-command surface |
+| node (for the security-audit skill) | 26.12.1 | 26.12.1 | `~/.hermes/tools/node-26.12.1`; ≥18 required, resolved at call time |
+| git (for `plan_units` / `diff_packet`) | system | — | required by upstream; the skill refuses a non-repo target with a clear message |
 
 ## hermes-rea engines (all free; installed by tools/rea-install-engines.sh)
 

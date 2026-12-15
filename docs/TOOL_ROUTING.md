@@ -17,6 +17,7 @@ when code work starts).
 | Is this file broken? What does this symbol mean here? Go to definition in this file? | `lsp_diagnostics` / `lsp_hover` / `lsp_definition` | `codegraph_*` | language server truth for the open buffer |
 | I just edited a file, is it still valid? | `lsp_verify` (then `lsp_diagnostics`) | re-reading the file | diagnostics after the edit is the check |
 | Binary, APK/DEX, firmware, pcap, Electron/JS bundle, WASM, EVM | `rea_*` | `codegraph`, `semble` | those engines index *source*; REA analyses artifacts |
+| Is this codebase (or this diff) vulnerable, and what is already known? | `security_audit_*` | `rea_*`, a single `codegraph` read | a unit-by-unit ledger with a baseline and a merge gate; REA has no threat model |
 | Run a command, read a file, git, process, port | `terminal` / `read_file` / `search_files` | any plugin | not a code-intelligence question |
 
 Order of operations when the shape is unclear: **codegraph** (exact symbol) → **graphify** (how it is
