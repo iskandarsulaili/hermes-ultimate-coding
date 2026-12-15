@@ -73,6 +73,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
@@ -304,12 +305,53 @@ def _trim(text: Optional[str]) -> tuple:
     return text[:CAPTURE_BYTES], len(text) - CAPTURE_BYTES
 
 
+@contextmanager
+def _run_lock(run_dir: Optional[Path]):
+    """Serialise the mutating steps of ONE run.
+
+    Upstream writes its artifacts non-atomically (`findings.json`, `baseline.json`,
+    the packets). Two steps running at once for the same run — a merge while another
+    session merges, or a `cross_unit` while a `final_report` reads — can interleave
+    those writes and leave a half-written baseline, which the diff gate then reads as
+    "no known findings" and re-reports everything on the next merge request.
+
+    An advisory lock costs one lock file and removes the class. Windows has no
+    `fcntl`, so there the lock degrades to a no-op rather than failing an audit.
+    """
+    if run_dir is None:
+        yield
+        return
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows
+        yield
+        return
+    handle = None
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        handle = open(run_dir / ".hermes-run.lock", "a+")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except OSError:  # pragma: no cover - unwritable workspace
+        if handle is not None:
+            handle.close()
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
 def _run_script(
     script_parts: Sequence[str],
     args: Sequence[str],
     *,
     timeout: int = DEFAULT_TIMEOUT,
     cwd: Optional[str] = None,
+    lock_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run one skill CLI; return exit code, captured output, timing and the argv.
 
@@ -327,26 +369,27 @@ def _run_script(
     env.pop("FORCE_COLOR", None)
 
     started = time.time()
-    if popen_supervised is not None:
-        proc = popen_supervised(argv, cwd=cwd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=env, text=True)
-    else:  # pragma: no cover - only if _shared is absent
-        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=env, text=True)
-
     timed_out = False
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        if kill_tree is not None:
-            kill_tree(proc)
-        else:  # pragma: no cover
-            proc.kill()
+    with _run_lock(lock_dir):
+        if popen_supervised is not None:
+            proc = popen_supervised(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=env, text=True)
+        else:  # pragma: no cover - only if _shared is absent
+            proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=env, text=True)
+
         try:
-            out, err = proc.communicate(timeout=10)
-        except Exception:
-            out, err = "", ""
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            if kill_tree is not None:
+                kill_tree(proc)
+            else:  # pragma: no cover
+                proc.kill()
+            try:
+                out, err = proc.communicate(timeout=10)
+            except Exception:
+                out, err = "", ""
     duration_ms = int((time.time() - started) * 1000)
 
     stdout, cut_out = _trim(out)
@@ -545,7 +588,12 @@ def _resolve_run(repo: str, run: Any, *, create: bool = False) -> Path:
 
 
 def _run_record(run_dir: Path, repo: str, **updates: Any) -> Dict[str, Any]:
-    """Read/merge this plugin's own record file (never an upstream artifact name)."""
+    """Read/merge this plugin's own record file (never an upstream artifact name).
+
+    Written atomically (temp + rename): a reader — `security_audit_runs`, the next
+    step — must never see a half-written record, and two steps updating different
+    keys must not lose one another's write.
+    """
     path = run_dir / "hermes-run.json"
     record: Dict[str, Any] = {}
     if path.is_file():
@@ -562,7 +610,9 @@ def _run_record(run_dir: Path, repo: str, **updates: Any) -> Dict[str, Any]:
             record["steps"][key] = {**(record["steps"].get(key) or {}), **value,
                                     "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         try:
-            path.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+            temp = path.with_name(path.name + ".tmp")
+            temp.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+            os.replace(temp, path)
         except OSError:  # a read-only workspace must not fail the audit step
             logger.debug("could not write %s", path)
     return record
@@ -976,12 +1026,14 @@ def _h_plan_units(repo: Optional[str] = None, out: Optional[str] = None, run: An
     _flag(args, "--budget", budget)
     _symlink_flags(args, symlinks)
 
-    result = _run_script(("unit-review", "plan-units.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("unit-review", "plan-units.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     plan = _json_file(out_dir / "plan.json")
 
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "out": str(out_dir),
         "plan": _summarise_plan(plan),
         "artifacts": _artifacts({
@@ -1069,13 +1121,15 @@ def _h_merge_units(plan: Optional[str] = None, results: Optional[List[str]] = No
     _flag(args, "--verdicts", verdicts)
     _flag(args, "--check-severity", check_severity)
 
-    result = _run_script(("unit-review", "merge-units.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("unit-review", "merge-units.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     findings = _json_file(out_dir / "findings.json")
     baseline_doc = _json_file(out_dir / "baseline.json")
 
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "out": str(out_dir),
         "results_dirs": resolved_results,
         "findings": _summarise_findings(findings),
@@ -1148,10 +1202,12 @@ def _h_cross_unit(report: Optional[str] = None, plan: Optional[str] = None,
     _flag(args, "--advisories", _as_file(advisories, "advisories"))
     _flag(args, "--dep-sources", _as_file(dep_sources, "dep_sources"))
 
-    result = _run_script(("unit-review", "cross-unit.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("unit-review", "cross-unit.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "out": str(out_dir),
         "step": "merge" if step2 else "prompts",
         "artifacts": _artifacts({
@@ -1196,11 +1252,13 @@ def _h_final_report(out: Optional[str] = None, repo: Optional[str] = None, run: 
     args: List[str] = ["--out", str(audit_dir), "--repo", target]
     _flags(args, "--also", [str(Path(a).expanduser()) for a in (also or [])])
 
-    result = _run_script(("unit-review", "final-report.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("unit-review", "final-report.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     final = _json_file(audit_dir / "final.json")
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "out": str(audit_dir),
         "artifacts": _artifacts({
             "final_report_md": audit_dir / "FINAL-REPORT.md",
@@ -1256,11 +1314,13 @@ def _h_scan_deps(repo: Optional[str] = None, out: Optional[str] = None, run: Any
     if wants_network:
         args.append("--yes")  # the CLI's own confirmation flag, now that we asked
 
-    result = _run_script(("deps", "scan-deps.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("deps", "scan-deps.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     document = _json_file(out_dir / "deps.json")
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "out": str(out_dir),
         "network_used": wants_network,
         "deps": _summarise_deps(document),
@@ -1306,7 +1366,8 @@ def _h_diff_packet(repo: Optional[str] = None, base: Optional[str] = None,
         args.append("--no-line-numbers")
     _symlink_flags(args, symlinks)
 
-    result = _run_script(("diff-review", "build-packet.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("diff-review", "build-packet.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     meta_doc = _json_file(meta_path)
     coverage = meta_doc.get("coverage") if isinstance(meta_doc, dict) else None
     # A complete coverage object is truthy, so `bool(coverage)` would report a gap
@@ -1321,6 +1382,7 @@ def _h_diff_packet(repo: Optional[str] = None, base: Optional[str] = None,
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "packet": {"path": str(packet_path),
                    "bytes": packet_path.stat().st_size if packet_path.is_file() else None},
         "meta": {"path": str(meta_path), "coverage": coverage, "coverage_gap": coverage_gap},
@@ -1396,12 +1458,14 @@ def _h_diff_gate(input: Optional[str] = None, meta: Optional[str] = None,
     _flag(args, "--packet", packet)
     _flag(args, "--verdicts", _as_file(verdicts, "verdicts"))
 
-    result = _run_script(("diff-review", "gate.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("diff-review", "gate.cjs"), args, timeout=timeout_s, cwd=target,
+                lock_dir=run_dir)
     normalised = _json_file(json_path)
     exit_code = result.get("exit_code")
     payload: Dict[str, Any] = {
         "repo": target,
         "run": run_dir.name,
+        "run_dir": str(run_dir),
         "exit_code": exit_code,
         "exit_meaning": GATE_EXIT_MEANING.get(exit_code, "unexpected exit code"),
         "blocking": exit_code == 1,
@@ -1538,7 +1602,8 @@ def _h_delegate(harness: Optional[str] = None, packets: Optional[str] = None,
     # would stop at the prompt after the operator already said yes.
     args.append("--yes")
 
-    result = _run_script(("delegate", "run-agents.cjs"), args, timeout=timeout_s, cwd=target)
+    result = _run_script(("delegate", "run-agents.cjs"), args, timeout=timeout_s, cwd=target,
+                         lock_dir=WORKSPACE_ROOT / _repo_slug(target))
     # Replies are <name>.txt directly under replies/; raw/ holds the rejected text
     # and run-agents.json/.log are driver metadata, so counting directory entries
     # would overstate how many prompts came back.
@@ -1695,6 +1760,7 @@ def _h_runs(repo: Optional[str] = None) -> Dict[str, Any]:
         steps = ["plan", "report", "cross", "deps", "diff", "FINAL-REPORT.md"]
         inventory.append({
             "run": run_dir.name,
+            "run_dir": str(run_dir),
             "path": str(run_dir),
             "created_at": record.get("created_at"),
             "steps": [name for name in steps if (run_dir / name).exists()],

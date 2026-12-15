@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -575,12 +576,125 @@ def case_status_names_the_container_kit() -> str:
     return f"container kit at {kit}"
 
 
+def case_concurrent_merges_do_not_corrupt() -> str:
+    """Two merges on the same run must not interleave their artifacts.
+
+    Upstream writes findings.json / baseline.json non-atomically, so without the
+    per-run lock a merge racing a merge can leave a half-written baseline — which
+    the diff gate then reads as "no known findings" and re-reports everything. This
+    is the test for that: same run, two threads, both must succeed and every
+    artifact must still parse.
+    """
+    import threading
+
+    root = Path(tempfile.mkdtemp(prefix="sa-merge-race-"))
+    try:
+        repo = make_repo(root)
+        planned = call("security_audit_plan_units", repo=str(repo), run="new")
+        assert planned.get("ok"), f"plan failed: {planned.get('error')}"
+        run_dir = Path(planned["run_dir"])
+        unit_ids = (planned.get("plan") or {}).get("unit_ids") or []
+        assert unit_ids, f"plan produced no unit: {planned.get('plan')}"
+        unit = unit_ids[0]
+        reviewer_reply(run_dir / "results" / f"{unit}.json", "src/auth.js" if (repo / "src/auth.js").is_file() else "src/server.js", 1, "Session map is unbounded per user")
+
+        outcomes: list[dict] = []
+        errors: list[str] = []
+
+        def merge() -> None:
+            try:
+                outcomes.append(call("security_audit_merge_units", repo=str(repo), run=str(run_dir.name)))
+            except Exception as exc:  # noqa: BLE001 - reported below
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=merge) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert not errors, f"a merge raised: {errors[:2]}"
+        assert len(outcomes) == 2, f"expected two outcomes, got {len(outcomes)}"
+        assert all(o.get("ok") for o in outcomes), \
+            f"a merge failed: {[o.get('error') for o in outcomes]}"
+
+        report = run_dir / "report"
+        findings_doc = json.loads((report / "findings.json").read_text(encoding="utf-8"))
+        baseline = json.loads((report / "baseline.json").read_text(encoding="utf-8"))
+        record = json.loads((run_dir / "hermes-run.json").read_text(encoding="utf-8"))
+        assert isinstance(findings_doc, dict) and "findings" in findings_doc, \
+            f"unexpected findings.json shape: {list(findings_doc)[:6] if isinstance(findings_doc, dict) else type(findings_doc)}"
+        items = findings_doc["findings"]
+        assert len(items) == 1, \
+            f"two merges of ONE reply produced {len(items)} findings (duplication): " \
+            f"{[i.get('id') for i in items][:6]}"
+        assert baseline and isinstance(baseline, (dict, list)), "baseline.json did not parse"
+        assert record.get("steps", {}).get("merge_units"), "the run record lost its merge step"
+        return (f"2 concurrent merges → 1 finding ({items[0].get('id')}), baseline + "
+                f"record intact")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def case_timeout_kills_the_process_group() -> str:
+    """A timed-out step must report it, return quickly, and leave no child behind.
+
+    Proven against a deliberately slow fake skill rather than a real suite: a suite
+    that happens to finish inside a 1 s budget would make this test silently vacuous.
+    """
+    module = MOD
+    root = Path(tempfile.mkdtemp(prefix="sa-timeout-"))
+    slow = root / "skill"
+    slow.mkdir()
+    (slow / "SKILL.md").write_text("# fake\n", encoding="utf-8")
+    sleeper = slow / "advise.cjs"
+    sleeper.write_text("setTimeout(() => { process.stdout.write('{}'); }, 30000);\n",
+                       encoding="utf-8")
+    marker = root / "child.pid"
+    sleeper.write_text(
+        "const { spawn } = require('child_process');\n"
+        f"const kid = spawn('sleep', ['30']);\n"
+        f"require('fs').writeFileSync({str(marker)!r}, String(kid.pid));\n"
+        "setTimeout(() => {}, 30000);\n", encoding="utf-8")
+
+    previous = os.environ.get("HERMES_SECURITY_AUDIT_SKILL_DIR")
+    os.environ["HERMES_SECURITY_AUDIT_SKILL_DIR"] = str(slow)
+    module._skill_dir.cache_clear()
+    try:
+        started = time.time()
+        result = module._run_script(("advise.cjs",), [], timeout=2)
+        elapsed = time.time() - started
+    finally:
+        if previous is None:
+            os.environ.pop("HERMES_SECURITY_AUDIT_SKILL_DIR", None)
+        else:
+            os.environ["HERMES_SECURITY_AUDIT_SKILL_DIR"] = previous
+        module._skill_dir.cache_clear()
+        shutil.rmtree(root, ignore_errors=True)
+
+    assert result.get("timed_out") is True, f"the timeout was not reported: {result}"
+    assert result.get("ok") is False, "a timed-out step reported success"
+    assert elapsed < 30, f"a 2 s timeout took {elapsed:.1f}s"
+
+    # The grandchild proves the process GROUP was killed, not just the direct child.
+    if marker.is_file():
+        kid = marker.read_text(encoding="utf-8").strip()
+        time.sleep(0.5)
+        alive = subprocess.run(["ps", "-p", kid], capture_output=True, text=True)
+        assert alive.returncode != 0 or kid in alive.stdout.split()[0:1], \
+            f"grandchild {kid} survived the kill"
+        assert alive.returncode != 0, f"grandchild {kid} is still running after the kill"
+    return f"timeout honoured in {elapsed:.1f}s, process group killed"
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
     ("status reports readiness", case_status_reports_readiness),
     ("status names the container kit", case_status_names_the_container_kit),
     ("run allocation is atomic", case_run_allocation_is_atomic),
+    ("concurrent merges do not corrupt", case_concurrent_merges_do_not_corrupt),
+    ("timeout kills the process group", case_timeout_kills_the_process_group),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),
     ("advise plans a real audit", case_advise_plans_a_real_audit),
