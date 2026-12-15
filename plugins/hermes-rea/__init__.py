@@ -480,6 +480,48 @@ def _first_existing(*paths: str) -> str:
     return ""
 
 
+def _newest_version_dir(pattern: str, marker: str = "") -> str:
+    """Newest `~/tools/<pattern>` directory, by version and not by name.
+
+    Every engine this plugin points at lives in a versioned directory
+    (`ghidra_12.2_PUBLIC`, `jadx-1.5.7`, `wakaru-1.18.0`), and the paths used to be
+    spelled with the version in them. Upgrading an engine then silently orphaned it:
+    the plugin kept pointing at the old tree while the doctor reported a version
+    mismatch, or worse, reported the engine missing. Sorting by the numbers in the
+    name means an upgrade is picked up without editing this file, and a name sort
+    would not do: it ranks 12.1 above 12.2 and 1.5.9 above 1.5.10.
+    """
+    tools = Path.home() / "tools"
+    if not tools.is_dir():
+        return ""
+    found: List[Tuple[Tuple[int, ...], Path]] = []
+    for entry in tools.glob(pattern):
+        if marker and not (entry / marker).exists():
+            continue
+        numbers = tuple(int(part) for part in re.findall(r"\d+", entry.name))
+        if numbers:
+            found.append((numbers, entry))
+    if not found:
+        return ""
+    return str(sorted(found, reverse=True)[0][1])
+
+
+def _join(base: str, leaf: str) -> str:
+    return str(Path(base) / leaf) if base else ""
+
+
+def _newest_matching_file(directory: Path, pattern: str) -> str:
+    """Newest file matching `pattern` in `directory` (same version-sort rule)."""
+    if not directory.is_dir():
+        return ""
+    found: List[Tuple[Tuple[int, ...], Path]] = []
+    for entry in directory.glob(pattern):
+        numbers = tuple(int(part) for part in re.findall(r"\d+", entry.name))
+        if numbers:
+            found.append((numbers, entry))
+    return str(sorted(found, reverse=True)[0][1]) if found else ""
+
+
 def _resolve_tool(path: str) -> str:
     """Absolute path to a real file.
 
@@ -520,7 +562,7 @@ def _wakaru_command() -> str:
     is preferred; the npm shim is only a last resort (wrapped so it at least starts).
     """
     native = _first_existing(
-        str(Path.home() / "tools" / "wakaru-1.14.0" / "wakaru"),
+        _join(_newest_version_dir("wakaru-*", marker="wakaru"), "wakaru"),
         str(Path.home() / "tools" / "wakaru" / "wakaru"),
     )
     return native or _node_script_wrapper("wakaru", _which("wakaru") or "")
@@ -594,9 +636,15 @@ def _engine_tool_env() -> Dict[str, str]:
 
 
 ENGINE_ENV_DEFAULTS: Dict[str, str] = {
-    "GHIDRA_INSTALL_DIR": str(Path.home() / "tools" / "ghidra_12.1.4_PUBLIC"),
+    "GHIDRA_INSTALL_DIR": _first_existing(
+        _newest_version_dir("ghidra_*_PUBLIC", marker="support/analyzeHeadless"),
+        str(Path.home() / "tools" / "ghidra_12.2_PUBLIC"),
+    ),
     "JAVA_HOME": str(Path.home() / "tools" / "jdk21"),
-    "REA_JADX_MCP_JAR": str(Path.home() / "tools" / "rea-providers" / "jadx-headless-mcp-0.7.1-all.jar"),
+    "REA_JADX_MCP_JAR": _first_existing(
+        _newest_matching_file(Path.home() / "tools" / "rea-providers", "jadx-headless-mcp-*-all.jar"),
+        str(Path.home() / "tools" / "rea-providers" / "jadx-headless-mcp-0.8.1-all.jar"),
+    ),
     # ilspycmd's apphost cannot locate a runtime inside a user-local SDK, and the
     # current tool package targets net6.0; roll forward to whatever SDK is installed.
     "DOTNET_ROOT": str(Path.home() / "tools" / "dotnet"),
@@ -612,7 +660,10 @@ ENGINE_ENV_DEFAULTS: Dict[str, str] = {
         # version with a null exit code, which reads like a broken tool.
         _node_bin_dir(),
         str(Path.home() / ".local" / "bin"),
-        str(Path.home() / "tools" / "jadx-1.5.6" / "bin"),
+        _first_existing(
+            _join(_newest_version_dir("jadx-*", marker="bin/jadx"), "bin"),
+            str(Path.home() / "tools" / "jadx-1.5.7" / "bin"),
+        ),
         str(Path.home() / "tools" / "dotnet"),
         str(Path.home() / ".dotnet" / "tools"),
     ]),
@@ -626,9 +677,9 @@ ENGINE_ENV_DEFAULTS: Dict[str, str] = {
 ENGINE_SPECS: List[Tuple[str, str, str, List[str], str, str]] = [
     ("adb", "Android Debug Bridge", "binary", ["adb", "version"], "install Android platform-tools and put adb on PATH", "REA_ADB_PATH"),
     ("objdump", "GNU objdump", "binary", ["objdump", "--version"], "apt install binutils", "REA_OBJDUMP_COMMAND"),
-    ("ghidra", "Ghidra (native decompiler)", "env_dir", [], "download Ghidra 12.1.x and set GHIDRA_INSTALL_DIR", "GHIDRA_INSTALL_DIR"),
+    ("ghidra", "Ghidra (native decompiler)", "env_dir", [], "download a Ghidra (>=12.2) release and set GHIDRA_INSTALL_DIR", "GHIDRA_INSTALL_DIR"),
     ("rizin", "Rizin (offline native provider)", "binary", ["rizin", "-v"], "install Rizin and put rizin/rz-bin on PATH", "REA_RIZIN_COMMAND"),
-    ("jadx_headless_mcp", "JADX headless MCP jar (APK decompile)", "env_file", [], "download jadx-headless-mcp 0.7.1 all.jar and set REA_JADX_MCP_JAR", "REA_JADX_MCP_JAR"),
+    ("jadx_headless_mcp", "JADX headless MCP jar (APK decompile)", "env_file", [], "download the latest jadx-headless-mcp all.jar and set REA_JADX_MCP_JAR", "REA_JADX_MCP_JAR"),
     ("java", "Java runtime (17+; Ghidra/JADX need it)", "binary", ["java", "-version"], "install a JDK 17+ and set JAVA_HOME", "JAVA_HOME"),
     ("apktool", "apktool (APK resources)", "binary", ["apktool", "--version"], "apt install apktool or set REA_APKTOOL_COMMAND", "REA_APKTOOL_COMMAND"),
     ("tshark", "TShark 4.x (pcap/packet captures)", "binary", ["tshark", "--version"], "apt install tshark", "REA_TSHARK_COMMAND"),

@@ -4,7 +4,7 @@
 #   bash tools/rea-install-engines.sh            # install everything missing
 #   bash tools/rea-install-engines.sh --check    # report readiness only, change nothing
 #
-# Engines installed: Ghidra 12.1.4 (native decompiler), JADX headless MCP jar 0.7.1
+# Engines installed: Ghidra 12.2 (native decompiler), JADX headless MCP jar 0.8.1
 # (APK decompilation), Rizin (offline native provider), apktool (APK resources),
 # tshark + capinfos (pcap/packet captures), binwalk + unblob (firmware), sigrok-cli
 # (logic recordings), WABT (WASM), pwntools/mitmproxy/frida-tools (pipx), wakaru (JS
@@ -20,7 +20,7 @@ PROVIDERS="$TOOLS/rea-providers"
 CHECK_ONLY=0
 [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
 mkdir -p "$TOOLS" "$LOCALBIN"
-export PATH="$LOCALBIN:$TOOLS/jadx-1.5.6/bin:$PATH"
+export PATH="$LOCALBIN:$TOOLS/jadx-1.5.7/bin:$PATH"
 
 note() { printf '%s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -36,7 +36,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
   have rizin && note "$(printf '%-14s OK    %s' rizin "$(command -v rizin)")" || note "$(printf '%-14s MISS  %s' rizin 'install Rizin')"
   [[ -n "${GHIDRA_INSTALL_DIR:-}" && -x "${GHIDRA_INSTALL_DIR:-}/support/analyzeHeadless" ]] \
     && note "$(printf '%-14s OK    %s' ghidra "$GHIDRA_INSTALL_DIR")" \
-    || note "$(printf '%-14s MISS  %s' ghidra 'set GHIDRA_INSTALL_DIR to a Ghidra 12.1.x tree')"
+    || note "$(printf '%-14s MISS  %s' ghidra 'set GHIDRA_INSTALL_DIR to a Ghidra 12.2 tree')"
   [[ -n "${REA_JADX_MCP_JAR:-}" && -f "${REA_JADX_MCP_JAR:-}" ]] \
     && note "$(printf '%-14s OK    %s' jadx-mcp "$REA_JADX_MCP_JAR")" \
     || note "$(printf '%-14s MISS  %s' jadx-mcp 'set REA_JADX_MCP_JAR to jadx-headless-mcp-0.7.1-all.jar')"
@@ -48,7 +48,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
   exit 0
 fi
 
-JADX_JAR_SHA=6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75
+JADX_JAR_SHA=1348266d3a49df95b1547a244711b5dd19108a931e8da62271d8b60389096b10
 
 note "== apt engines =="
 if have apt-get; then
@@ -64,25 +64,25 @@ want gdb gdb "apt install gdb"
 want sigrok-cli sigrok "apt install sigrok-cli"
 want wasm2wat wabt "apt install wabt"
 
-note "== Ghidra 12.1.4 (native decompilation) =="
-GHIDRA_DIR="$TOOLS/ghidra_12.1.4_PUBLIC"
+note "== Ghidra 12.2 (native decompilation) =="
+GHIDRA_DIR="$TOOLS/ghidra_12.2_PUBLIC"
 if [[ -x "$GHIDRA_DIR/support/analyzeHeadless" ]]; then
   note "ghidra         OK    $GHIDRA_DIR"
 else
-  ZIP="$TOOLS/ghidra_12.1.4_PUBLIC_20260921.zip"
+  ZIP="$TOOLS/ghidra_12.2_PUBLIC_20261016.zip"
   [[ -s "$ZIP" ]] || curl -sSL --fail --retry 3 -o "$ZIP" \
-    https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip
+    https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
   ( cd "$TOOLS" && unzip -q -o "$ZIP" ) && note "ghidra         OK    $GHIDRA_DIR" || note "ghidra         FAIL  download/extract"
 fi
 
-note "== JADX headless MCP jar 0.7.1 (APK decompilation provider) =="
-JADX_JAR="$PROVIDERS/jadx-headless-mcp-0.7.1-all.jar"
+note "== JADX headless MCP jar 0.8.1 (APK decompilation provider) =="
+JADX_JAR="$PROVIDERS/jadx-headless-mcp-0.8.1-all.jar"
 mkdir -p "$PROVIDERS"
 if [[ -s "$JADX_JAR" ]]; then
   note "jadx-mcp       OK    $JADX_JAR"
 else
   if curl -sSL --fail --retry 3 -o "$JADX_JAR" \
-      https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar \
+      https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.1/jadx-headless-mcp-0.8.1-all.jar \
      && echo "$JADX_JAR_SHA  $JADX_JAR" | sha256sum -c - >/dev/null 2>&1; then
     note "jadx-mcp       OK    $JADX_JAR (sha256 verified)"
   else
@@ -90,13 +90,13 @@ else
   fi
 fi
 # the plain jadx CLI is a separate, optional convenience
-if [[ ! -x "$TOOLS/jadx-1.5.6/bin/jadx" ]]; then
-  ZIP="$TOOLS/jadx-1.5.6.zip"
+if [[ ! -x "$TOOLS/jadx-1.5.7/bin/jadx" ]]; then
+  ZIP="$TOOLS/jadx-1.5.7.zip"
   [[ -s "$ZIP" ]] || curl -sSL --fail --retry 3 -o "$ZIP" \
-    https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip
-  ( cd "$TOOLS" && unzip -q -o "$ZIP" -d "$TOOLS/jadx-1.5.6" ) && chmod +x "$TOOLS/jadx-1.5.6"/bin/* 2>/dev/null
+    https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip
+  ( cd "$TOOLS" && unzip -q -o "$ZIP" -d "$TOOLS/jadx-1.5.7" ) && chmod +x "$TOOLS/jadx-1.5.7"/bin/* 2>/dev/null
 fi
-[[ -x "$TOOLS/jadx-1.5.6/bin/jadx" ]] && note "jadx-cli       OK    $TOOLS/jadx-1.5.6/bin/jadx"
+[[ -x "$TOOLS/jadx-1.5.7/bin/jadx" ]] && note "jadx-cli       OK    $TOOLS/jadx-1.5.7/bin/jadx"
 
 note "== Rizin 0.9.1 static (offline native provider) =="
 RIZIN_DIR="$TOOLS/rizin-v0.9.1-static"
@@ -133,14 +133,14 @@ note "== wakaru (JS source recovery) =="
 # shim is rejected before it runs ("Wakaru --version failed; reported version: ; exit:
 # null"). The published NATIVE linux-x64 build is what works; the npm shim is only
 # installed as a fallback and wrapped so it can at least start without node on PATH.
-WAKARU_NATIVE="$TOOLS/wakaru-1.14.0/wakaru"
+WAKARU_NATIVE="$TOOLS/wakaru-1.18.0/wakaru"
 if [[ -x "$WAKARU_NATIVE" ]]; then
   note "wakaru(native) OK    $WAKARU_NATIVE"
 else
-  curl -sSL --fail --retry 2 -o "$TOOLS/wakaru-1.14.0.tar.gz" \
-    "https://github.com/pionxzh/wakaru/releases/download/v1.14.0/wakaru-linux-x64.tar.gz" \
-    && mkdir -p "$TOOLS/wakaru-1.14.0" \
-    && tar -xzf "$TOOLS/wakaru-1.14.0.tar.gz" -C "$TOOLS/wakaru-1.14.0" \
+  curl -sSL --fail --retry 2 -o "$TOOLS/wakaru-1.18.0.tar.gz" \
+    "https://github.com/pionxzh/wakaru/releases/download/v1.18.0/wakaru-linux-x64.tar.gz" \
+    && mkdir -p "$TOOLS/wakaru-1.18.0" \
+    && tar -xzf "$TOOLS/wakaru-1.18.0.tar.gz" -C "$TOOLS/wakaru-1.18.0" \
     && chmod +x "$WAKARU_NATIVE" 2>/dev/null
   [[ -x "$WAKARU_NATIVE" ]] && note "wakaru(native) OK    $WAKARU_NATIVE" \
                             || note "wakaru(native) FAIL  download/extract"
@@ -207,4 +207,4 @@ echo "Engine environment for REA (also written by the plugin to <hermes state>/r
 echo "  export GHIDRA_INSTALL_DIR=$GHIDRA_DIR"
 echo "  export JAVA_HOME=${JAVA_HOME:-$TOOLS/jdk21}"
 echo "  export REA_JADX_MCP_JAR=$JADX_JAR"
-echo "  export PATH=$LOCALBIN:$TOOLS/jadx-1.5.6/bin:\$PATH"
+echo "  export PATH=$LOCALBIN:$TOOLS/jadx-1.5.7/bin:\$PATH"

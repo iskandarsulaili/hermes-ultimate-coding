@@ -144,9 +144,19 @@ say "  new: $installed | synced: $synced | already current: $same | kept local: 
 # The plugin resolves Node precisely (security_audit_status is authoritative);
 # this is the install-time smoke test, so a fresh machine fails loudly here
 # instead of at the first audit.
+#
+# Highest version first, not first glob: the shell sorts "node-26.7.0" before
+# "node-26.12.1" before "node-26.15.0" lexicographically, so a machine that has just
+# installed a newer build would keep smoke-testing the old one.
 NODE_OK=""
-for candidate in "${HERMES_SECURITY_AUDIT_NODE:-}" "$HERMES_HOME"/tools/node-*/bin/node "$(command -v node 2>/dev/null)"; do
-    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+node_candidates=()
+[ -n "${HERMES_SECURITY_AUDIT_NODE:-}" ] && node_candidates+=("$HERMES_SECURITY_AUDIT_NODE")
+while IFS= read -r candidate; do
+    [ -n "$candidate" ] && node_candidates+=("$candidate")
+done < <(ls -1d "$HERMES_HOME"/tools/node-*/bin/node 2>/dev/null | sort -V -r)
+command -v node >/dev/null 2>&1 && node_candidates+=("$(command -v node)")
+for candidate in "${node_candidates[@]}"; do
+    [ -x "$candidate" ] || continue
     version="$("$candidate" --version 2>/dev/null | tr -d 'v')"
     major="${version%%.*}"
     [ -n "$major" ] && [ "$major" -ge 18 ] 2>/dev/null && { NODE_OK="$candidate ($version)"; break; }
