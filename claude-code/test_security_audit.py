@@ -274,10 +274,10 @@ def case_advise_plans_a_real_audit() -> str:
     r = call("security_audit_advise", repo=str(REPO), scope=["plugins/_shared"], as_json=True)
     assert r.get("ok"), f"advise failed: {r.get('error')} {r.get('message')}"
     plan = r.get("plan") or {}
-    assert plan.get("units"), f"no units planned: {plan}"
+    assert plan.get("units_count"), f"no units planned: {plan}"
     assert plan.get("total_agents"), "no agent estimate"
     assert plan.get("steps"), "no steps listed"
-    return (f"{plan['units']} units / {r['advice']['files']} files, "
+    return (f"{plan['units_count']} units / {r['advice']['files']} files, "
             f"{plan['total_agents']} agents, {plan['total_hours']} h")
 
 
@@ -289,7 +289,7 @@ def case_unit_pipeline_end_to_end() -> str:
         repo = make_repo(root)
         planned = call("security_audit_plan_units", repo=str(repo), run="new")
         assert planned.get("ok"), f"plan_units failed: {planned.get('error')} {planned.get('message')}"
-        assert planned["plan"]["units"] >= 1, "no units planned"
+        assert planned["plan"]["units_count"] >= 1, "no units planned"
 
         # The reviewer's reply, written where plan_units said to write it.
         results = Path(planned["out"]).parent / "results"
@@ -711,6 +711,63 @@ def case_workspace_is_owner_only() -> str:
     return "run + workspace are 0700 (owner-only)"
 
 
+def case_dependency_scan_gate_and_network() -> str:
+    """The only networked step: refusal without approval, real OSV results with it.
+
+    The gate is always tested; the OSV round trip only when
+    HERMES_SECURITY_AUDIT_NETWORK_TEST=1, because a test suite must not require the
+    internet. The fixture pins lodash 4.17.15, which OSV has advisories for — an
+    empty answer would mean the flag never reached the CLI.
+    """
+    root = Path(tempfile.mkdtemp(prefix="sa-deps-"))
+    try:
+        repo = root / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "index.js").write_text("console.log(1)\n", encoding="utf-8")
+        (repo / "package.json").write_text(json.dumps({
+            "name": "deps-probe", "version": "1.0.0",
+            "dependencies": {"lodash": "4.17.15"},
+        }), encoding="utf-8")
+        (repo / "package-lock.json").write_text(json.dumps({
+            "name": "deps-probe", "version": "1.0.0", "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "deps-probe", "version": "1.0.0",
+                     "dependencies": {"lodash": "4.17.15"}},
+                "node_modules/lodash": {"version": "4.17.15"},
+            },
+        }), encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a",
+                        "commit", "-qm", "init"], check=True)
+
+        refused = call("security_audit_scan_deps", repo=str(repo), advisories=True)
+        assert refused.get("error") == "approval_required", \
+            f"an unapproved network scan was not refused: {refused.get('error')}"
+
+        offline = call("security_audit_scan_deps", repo=str(repo))
+        assert offline.get("ok"), f"the offline scan failed: {offline.get('error')}"
+        assert offline.get("network_used") is False, "the offline scan claimed network use"
+
+        if os.environ.get("HERMES_SECURITY_AUDIT_NETWORK_TEST") != "1":
+            return "refusal + offline lockfile scan proven; OSV run skipped (set HERMES_SECURITY_AUDIT_NETWORK_TEST=1)"
+
+        online = call("security_audit_scan_deps", repo=str(repo), advisories=True,
+                      approve_network=True, timeout_s=300)
+        assert online.get("ok"), f"the approved scan failed: {online.get('error')} {online.get('stderr', '')[:200]}"
+        deps = online.get("deps") or {}
+        count = deps.get("advisories_count") or 0
+        sample = deps.get("advisories") or []
+        assert count > 0, ("the approved scan returned no advisory for lodash 4.17.15 — "
+                          "the network flag is not reaching the CLI")
+        assert sample, "the summary carries a count but no advisory sample to act on"
+        ids = " ".join(json.dumps(item) for item in sample[:3])
+        assert ("GHSA" in ids or "CVE" in ids), f"advisory sample carries no identifier: {ids[:160]}"
+        return f"refusal, offline scan, and {count} OSV advisories for lodash 4.17.15"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
@@ -720,6 +777,7 @@ CASES = [
     ("concurrent merges do not corrupt", case_concurrent_merges_do_not_corrupt),
     ("timeout kills the process group", case_timeout_kills_the_process_group),
     ("workspace is owner-only", case_workspace_is_owner_only),
+    ("dependency scan gate + OSV", case_dependency_scan_gate_and_network),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),
     ("advise plans a real audit", case_advise_plans_a_real_audit),

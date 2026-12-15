@@ -745,9 +745,9 @@ def _summarise_plan(plan: Any) -> Dict[str, Any]:
     ids = [u.get("id") for u in units if isinstance(u, dict)]
     packet_paths = [u.get("packet") for u in units if isinstance(u, dict) and u.get("packet")]
     return {
-        "units": len(units),
+        "units_count": len(units),
         "unit_ids": ids[:60],
-        "packets": len(packet_paths),
+        "packets_count": len(packet_paths),
         "packet_examples": packet_paths[:3],
         "scope": plan.get("scope"),
         "scope_source": plan.get("scope_source"),
@@ -792,17 +792,33 @@ def _summarise_findings(document: Any) -> Dict[str, Any]:
 
 
 def _summarise_deps(document: Any) -> Dict[str, Any]:
+    """Counts for bulk collections, but never a bare number where the answer matters.
+
+    This used to turn *every* collection into a length, so the tool whose purpose is
+    dependency advisories answered `{"advisories": 5}` and nothing else — an agent
+    asking "which vulnerabilities?" had to open the artifact by hand. Advisories and
+    outdated packages now carry a bounded sample as well, and the count is named so
+    it cannot be mistaken for the list.
+    """
     if not isinstance(document, dict):
         return {}
     out: Dict[str, Any] = {"keys": sorted(document.keys())}
-    for key in ("ecosystems", "packages", "advisories", "outdated", "sources", "unreadable"):
+    for key in ("ecosystems", "packages", "sources", "unreadable"):
         value = document.get(key)
-        if isinstance(value, list):
-            out[key] = len(value)
-        elif isinstance(value, dict):
+        if isinstance(value, (list, dict)):
             out[key] = len(value)
         elif value is not None:
             out[key] = value
+    for key in ("advisories", "outdated"):
+        value = document.get(key)
+        if isinstance(value, list):
+            out[f"{key}_count"] = len(value)
+            out[key] = value[:12]
+        elif isinstance(value, dict):
+            out[f"{key}_count"] = len(value)
+            out[key] = list(value.items())[:12]
+        elif value is not None:
+            out[f"{key}_count"] = value
     return out
 
 
@@ -1015,7 +1031,7 @@ def _h_advise(repo: Optional[str] = None, request: str = "audit",
     if advice:
         steps = advice.get("steps") or []
         payload["plan"] = {
-            "units": advice.get("units"),
+            "units_count": advice.get("units"),
             "files": advice.get("files"),
             "steps": [{"step": s.get("step"), "agents": s.get("agents"), "hours": s.get("hours")}
                       for s in steps if isinstance(s, dict)],
@@ -1098,14 +1114,14 @@ def _h_plan_units(repo: Optional[str] = None, out: Optional[str] = None, run: An
         # Create the results slot now so the packet hand-off names a path that
         # exists: an agent writing into a missing directory is a silent no-op.
         (run_dir / "results").mkdir(parents=True, exist_ok=True)
-        if payload.get("plan", {}).get("units"):
+        if payload.get("plan", {}).get("units_count"):
             payload["next"] = (
                 f"One read-only reviewer per packet in {out_dir / 'packets'}; write each reply "
                 f"as <unit-id>.json into {run_dir / 'results'}, then call "
                 "security_audit_merge_units."
             )
         _run_record(run_dir, target, plan_units={"out": str(out_dir),
-                                                "units": payload["plan"].get("units")})
+                                                "units_count": payload["plan"].get("units_count")})
     return payload
 
 
@@ -1795,7 +1811,7 @@ def _h_runs(repo: Optional[str] = None) -> Dict[str, Any]:
             "path": str(run_dir),
             "created_at": record.get("created_at"),
             "steps": [name for name in steps if (run_dir / name).exists()],
-            "units": (record.get("steps", {}).get("plan_units") or {}).get("units"),
+            "units_count": (record.get("steps", {}).get("plan_units") or {}).get("units_count"),
             "findings": len((findings or {}).get("findings") or [])
             if isinstance(findings, dict) else None,
             "final": bool(final),
