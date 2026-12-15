@@ -47,6 +47,7 @@ WEBHOOK_MARKERS=( "_post_outcome_webhook" "X-Hermes-Steer-Delivery" "HERMES-CORE
 # "Failed to load plugin 'chronos': ... no attribute 'register_cron_scheduler'").
 DISCOVERY_MARKER="HERMES-CORE-FIX(cron-providers-exclusion)"
 DISCOVERY_FILE="hermes_cli/plugins_discovery.py"
+IDENTITY_FILE="hermes_cli/plugin_identity.py"
 DISCOVERY_SNIPPET='{"memory", "context_engine", "platforms", "model-providers", "cron_providers"}'
 
 # Local commits carrying the fixes (first found wins).
@@ -273,6 +274,11 @@ if [[ ! -f "$DISCOVERY_FILE" ]]; then
     echo "[self-heal] no $DISCOVERY_FILE — skipping (3)."
 elif grep -qF "$DISCOVERY_MARKER" "$DISCOVERY_FILE"; then
     echo "[self-heal] cron_providers exclusion already present."
+elif grep -qE 'BUNDLED_OWN_DISCOVERY' "$IDENTITY_FILE" 2>/dev/null \
+        && grep -qF '"cron_providers"' "$IDENTITY_FILE" 2>/dev/null; then
+    # Upstream adopted the exclusion into a named frozenset (BUNDLED_OWN_DISCOVERY in
+    # hermes_cli/plugin_identity.py) and passes it to the discovery sweep as the skip set.
+    echo "[self-heal] cron_providers exclusion is provided upstream (BUNDLED_OWN_DISCOVERY) — nothing to re-apply."
 elif grep -qF '"cron_providers"' "$DISCOVERY_FILE"; then
     # Upstream adopted the exclusion directly in the category set (no marker comment), so the fix is
     # in place and the targeted anchor edit below no longer applies.
@@ -417,11 +423,12 @@ fi
 # The clarify question, command approval, slash-command confirm, model-switch warning,
 # sudo/vault secret prompts and the qqbot approval card each hardcoded their own short
 # wait (45s-300s), so configuring a long window did not actually mean a long window.
-# tools/approval_context.py::human_confirm_timeout() is the one resolver; this block
-# restores the whole change (file bodies + the regression test) from the vendored patch
-# when a history rewrite drops the commit.
+# approval/context.py::human_confirm_timeout() is the one resolver. Upstream moved the module
+# there when tools/approval_context.py became a generated shim (a file the move tool rewrites,
+# never one to patch), so the marker and the commit list follow it; this block restores the whole
+# change from the vendored patch when a history rewrite or an update drops it.
 HDT_MARKER="human_confirm_timeout"
-HDT_FILE="tools/approval_context.py"
+HDT_FILE="approval/context.py"
 HDT_PATCH="${HDT_PATCH_OVERRIDE:-$SRC_DIR/../hermes-core-patches/human-decision-timeout.patch}"
 if [[ ! -f "$HDT_FILE" ]]; then
     echo "[self-heal] no $HDT_FILE — skipping (5)."
@@ -437,12 +444,10 @@ else
         if grep -qF "$HDT_MARKER" "$HDT_FILE"; then
             hdt_restored=1
             # --only so a parallel session's staged WIP is never swept into this commit.
-            git add "$HDT_FILE" tools/slash_confirm.py hermes_cli/cli_modal_mixin.py \
+            git add "$HDT_FILE" hermes_cli/cli_modal_mixin.py \
+                    hermes_cli/callbacks.py hermes_cli/cli_model_switch_mixin.py 2>/dev/null || true
+            git commit -q --only "$HDT_FILE" hermes_cli/cli_modal_mixin.py \
                     hermes_cli/callbacks.py hermes_cli/cli_model_switch_mixin.py \
-                    gateway/platforms/qqbot/adapter.py tests/tools/test_human_decision_timeout.py 2>/dev/null || true
-            git commit -q --only "$HDT_FILE" tools/slash_confirm.py hermes_cli/cli_modal_mixin.py \
-                    hermes_cli/callbacks.py hermes_cli/cli_model_switch_mixin.py \
-                    gateway/platforms/qqbot/adapter.py tests/tools/test_human_decision_timeout.py \
                     -m "feat(config): restore one-knob human-decision waits (self-heal re-apply)" || true
             echo "[self-heal] human-decision-timeout fix restored from vendored patch."
             changed=1

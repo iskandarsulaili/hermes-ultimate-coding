@@ -49,7 +49,7 @@ CONFIGURATION (env, no hardcoded tunables)
   HERMES_REA_CMD          explicit "cmd arg arg" override (highest priority)
   HERMES_REA_ROOT         path to a built REA tree (expects scripts/rea.mjs + dist/)
   HERMES_REA_PIN          npm version for the npx fallback (default: the verified release,
-                          currently 6.5.0 — never an implicit "latest")
+                          currently 7.1.0 — never an implicit "latest")
   HERMES_REA_TIMEOUT      default per-call timeout seconds (default 300)
   HERMES_REA_LONG_TIMEOUT timeout for heavy analyses (default 1800)
   HERMES_REA_MAX_BYTES    response cap before spill-to-disk (default 200000)
@@ -219,10 +219,11 @@ def _hermes_home() -> Path:
 REA_CMD_OVERRIDE = _env_str("HERMES_REA_CMD")
 REA_ROOT = _env_str("HERMES_REA_ROOT", str(Path.home() / "tools" / "rea-main"))
 # Pinned to the VERIFIED release: `latest` let a production tool path silently take whatever
-# npm published that day (measured: latest moved to 6.5.0 while 6.4.0 and the built main
-# tree were what had been verified here). 6.5.0 is verified by a real evidence call; bump it
-# deliberately with HERMES_REA_PIN (or set HERMES_REA_PIN=latest to opt back in).
-REA_PIN = _env_str("HERMES_REA_PIN", "6.5.0")
+# npm published that day (measured: latest moved while an older tree was what had been
+# verified here). 7.1.0 is verified by a real evidence call — `rea_native` on a real ELF
+# returning an evidence bundle with Ghidra 12.2 + JDK 25 — bump it deliberately with
+# HERMES_REA_PIN (or set HERMES_REA_PIN=latest to opt back in).
+REA_PIN = _env_str("HERMES_REA_PIN", "7.1.0")
 REA_TIMEOUT = max(5, _env_int("HERMES_REA_TIMEOUT", 300))
 REA_LONG_TIMEOUT = max(10, _env_int("HERMES_REA_LONG_TIMEOUT", 1800))
 
@@ -510,6 +511,27 @@ def _join(base: str, leaf: str) -> str:
     return str(Path(base) / leaf) if base else ""
 
 
+def _newest_jdk(minimum: int) -> str:
+    """Newest ~/tools/jdk<N> at or above `minimum`.
+
+    Kept separate from `_newest_version_dir` because a JDK has to clear a version
+    floor: picking the newest directory regardless would downgrade a machine whose
+    newest JDK is older than the tool requires.
+    """
+    tools = Path.home() / "tools"
+    if not tools.is_dir():
+        return ""
+    found: List[Tuple[Tuple[int, ...], Path]] = []
+    for entry in tools.glob("jdk*"):
+        match = re.fullmatch(r"jdk-?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:.*)?", entry.name)
+        if not match or not (entry / "bin" / "java").is_file():
+            continue
+        version = tuple(int(part) for part in match.groups() if part)
+        if version and version[0] >= minimum:
+            found.append((version, entry))
+    return str(sorted(found, reverse=True)[0][1]) if found else ""
+
+
 def _newest_matching_file(directory: Path, pattern: str) -> str:
     """Newest file matching `pattern` in `directory` (same version-sort rule)."""
     if not directory.is_dir():
@@ -640,7 +662,13 @@ ENGINE_ENV_DEFAULTS: Dict[str, str] = {
         _newest_version_dir("ghidra_*_PUBLIC", marker="support/analyzeHeadless"),
         str(Path.home() / "tools" / "ghidra_12.2_PUBLIC"),
     ),
-    "JAVA_HOME": str(Path.home() / "tools" / "jdk21"),
+    # REA 7.x requires a 64-bit full JDK 25+ for the Ghidra provider. The box pins
+    # JDK 21 as its Gradle toolchain, so this must stay scoped to REA: the newest
+    # ~/tools/jdk* wins, and the 21 that KMP builds depend on is only the fallback.
+    "JAVA_HOME": _first_existing(
+        _newest_jdk(minimum=25),
+        str(Path.home() / "tools" / "jdk21"),
+    ),
     "REA_JADX_MCP_JAR": _first_existing(
         _newest_matching_file(Path.home() / "tools" / "rea-providers", "jadx-headless-mcp-*-all.jar"),
         str(Path.home() / "tools" / "rea-providers" / "jadx-headless-mcp-0.8.1-all.jar"),
@@ -773,6 +801,23 @@ def _load_engine_env(create: bool = True, persist: bool = True) -> Dict[str, str
             return Path(value).exists()
         return True
 
+    # Derived absolute locations (Ghidra, the JDK, the JADX jar) must follow the tool
+    # they point at. They used to be written only when absent, so an engine upgrade left
+    # this cache pointing at the old tree while ENGINE_ENV_DEFAULTS resolved the new one:
+    # REA then refused every native analysis ("Install a Ghidra 12.x") while the doctor
+    # reported the engine fine. The computed default now wins whenever it is usable; an
+    # operator's ambient override still wins over this file, because the subprocess env
+    # applies os.environ after it (see _engine_subprocess_env).
+    path_suffixes = ("_DIR", "_DIRECTORY", "_ROOT", "_HOME", "_COMMAND", "_CMD_PATH",
+                     "_PATH", "_EXECUTABLE", "_PYTHON", "_JAR")
+    for key, value in ENGINE_ENV_DEFAULTS.items():
+        if key == "PATH_EXTRA" or key in derived or not value:
+            continue
+        if not (key == "REA_JADX_MCP_JAR" or key.endswith(path_suffixes)):
+            continue          # e.g. REA_GHIDRA_STARTUP_TIMEOUT_MS stays as the operator set it
+        if env.get(key) != value and _usable(key, value):
+            env[key] = value
+
     added: Dict[str, str] = {}
     for key, value in ENGINE_ENV_DEFAULTS.items():
         if env.get(key):
@@ -832,12 +877,22 @@ def _engine_subprocess_env() -> Dict[str, str]:
     """
     env = dict(os.environ)
     cfg = _load_engine_env(persist=False)   # never persists / never refreshes the wrapper here
+    # Two keys are owned by the engine, not by whatever the shell happens to export:
+    # JAVA_HOME is a box-wide Gradle/KMP toolchain setting (here 21) while REA 7.x needs
+    # a full JDK 25+, and GHIDRA_INSTALL_DIR may point at an older tree left by a previous
+    # install. Letting the ambient value win made every native analysis fail with
+    # "Install a Ghidra 12.x" while the plugin's own resolution was correct. An operator
+    # still overrides both, through the engine file or HERMES_REA_JAVA_HOME.
+    engine_owned = {"JAVA_HOME", "GHIDRA_INSTALL_DIR"}
     for key, value in cfg.items():
         if key == "PATH_EXTRA" or not value:
             continue
-        if key in os.environ:  # explicit caller value wins
+        if key in os.environ and key not in engine_owned:  # explicit caller value wins
             continue
         env[key] = value
+    override_java = _env_str("HERMES_REA_JAVA_HOME", "")
+    if override_java and Path(override_java, "bin", "java").is_file():
+        env["JAVA_HOME"] = override_java
     extra_path = cfg.get("PATH_EXTRA", "")
     if extra_path:
         env["PATH"] = extra_path + ":" + env.get("PATH", "")
@@ -1160,7 +1215,7 @@ def _installed_rea_version() -> Optional[str]:
     """Version of the REA tree that is actually launched here (None if unreadable).
 
     Distinct from REA_PIN, which only applies when no built tree exists and `npx` must fetch a
-    release — the two differ whenever the tree is not the pinned release (6.4.0 tree, 6.5.0 pin).
+    release — the two differ whenever the tree is not the pinned release (a locally built tree, a different pin).
     """
     try:
         data = json.loads((Path(REA_ROOT).expanduser() / "package.json").read_text(encoding="utf-8"))

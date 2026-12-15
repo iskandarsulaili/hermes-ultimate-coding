@@ -33,8 +33,8 @@ missing on a machine where it has not been run.
 |---|---|---|
 | adb 37.0.1 | real-device verification | pre-existing (`~/Android/Sdk/platform-tools`) |
 | objdump / readelf | offline ELF | pre-existing |
-| Ghidra **12.1.4** | native decompilation | installed → `/home/lot399/tools/ghidra_12.1.4_PUBLIC` |
-| JADX **headless MCP jar 0.7.1** | APK method decompilation | installed + sha256 verified → `~/tools/rea-providers/` |
+| Ghidra **12.2** | native decompilation | installed → `/home/lot399/tools/ghidra_12.2_PUBLIC` (rea 7.x refuses anything below 12.2) |
+| JADX **headless MCP jar 0.8.1** | APK method decompilation | installed + published sha256 verified → `~/tools/rea-providers/` |
 | Rizin **0.9.1** | offline native provider | installed (static) → `~/.local/bin/rizin` |
 | apktool | APK manifest/strings/locales | apt |
 | tshark 4.6.4 + capinfos | pcap + packet captures | apt |

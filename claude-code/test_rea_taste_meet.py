@@ -281,13 +281,18 @@ def structured_refusal(parsed: object, text: str = "") -> bool:
 def capture_pair(bridge, fixtures: dict) -> tuple[str, str]:
     """Two real process captures, so `rea_process_compare` has genuine documents.
 
-    The comparison refuses a binary outright ("not valid UTF-8 JSON"), so the only
-    honest way to exercise it is to produce what it consumes. Returns two capture
-    document paths, or two empty strings when a capture fails (the table then marks
-    the comparison as a declared refusal instead of pretending).
+    The comparison refuses a binary outright ("not valid UTF-8 JSON"), so the only honest
+    way to exercise it is to produce what it consumes. rea 7 writes the Evidence document
+    inline in the reply rather than to a file, and the comparison takes **that document**
+    (`result`), not the tool envelope around it: passing the envelope was rejected with
+    "Analysis input is invalid", passing `result` compared two captures successfully.
+    Returns two paths, or two empty strings when a capture fails (the table then marks the
+    comparison as a declared refusal instead of pretending).
     """
-    found: list[str] = []
-    for attempt in range(2):
+    documents: list[str] = []
+    out_dir = Path(fixtures["out"]) / "captures"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for index in range(2):
         try:
             text, _parsed = bridge.call_raw(
                 "rea_process_capture",
@@ -298,16 +303,28 @@ def capture_pair(bridge, fixtures: dict) -> tuple[str, str]:
             payload = json.loads(text)
         except ValueError:
             return "", ""
-        # The capture document is whatever .json path the payload names and the disk
-        # actually holds; pick the first that exists.
-        for candidate in re.findall(r"/[^\s\"']+\.json", json.dumps(payload)):
-            if Path(candidate).is_file():
-                found.append(candidate)
-                break
-        del attempt
-    if len(found) < 2:
-        return ("", "")
-    return found[0], found[1]
+        envelope = payload.get("body") if isinstance(payload, dict) and "__isError" in payload else payload
+        if not isinstance(envelope, dict):
+            return "", ""
+        # The Evidence document is what the comparison consumes. rea also names a
+        # `spec-process-*.json` file in its reply, but that is the *input spec* it built,
+        # and passing it back is rejected ("Analysis input is invalid"); a named path is
+        # therefore only a fallback for a release that writes the evidence itself.
+        written = ""
+        document = envelope.get("result")
+        if isinstance(document, dict):
+            path = out_dir / f"capture-{index + 1}.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            written = str(path)
+        if not written:
+            for candidate in re.findall(r"/[^\s\"']+\.json", json.dumps(payload)):
+                if Path(candidate).is_file() and "spec-process" not in candidate:
+                    written = candidate
+                    break
+        if not written:
+            return "", ""
+        documents.append(written)
+    return documents[0], documents[1]
 
 
 def main() -> int:

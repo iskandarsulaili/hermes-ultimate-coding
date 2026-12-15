@@ -1,8 +1,8 @@
 diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
-index 9c7ee6f086..40b5ef5ecf 100644
+index a824316cb5..905bd5b5c9 100644
 --- a/gateway/platforms/webhook.py
 +++ b/gateway/platforms/webhook.py
-@@ -226,6 +226,19 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -277,6 +277,19 @@ class WebhookAdapter(BasePlatformAdapter):
          self._delivery_info: dict[str, dict] = {}
          self._delivery_info_created: dict[str, float] = {}
          self._delivery_info_order: deque[tuple[float, str]] = deque()
@@ -22,7 +22,7 @@ index 9c7ee6f086..40b5ef5ecf 100644
          self.gateway_runner = None  # set externally; needed for cross-platform delivery
          # Idempotency is scoped to the authenticated route and routed profile: provider delivery
          # IDs are not globally unique across unrelated webhook endpoints.
-@@ -329,6 +342,17 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -380,6 +393,17 @@ class WebhookAdapter(BasePlatformAdapter):
          except Exception:
              logger.warning("[webhook] Destination unavailable for %s", chat_id, exc_info=True)
              return SendResult(success=False, error="Webhook destination unavailable or unauthorized")
@@ -40,7 +40,7 @@ index 9c7ee6f086..40b5ef5ecf 100644
          return await self._deliver_to(delivery, chat_id, content)
  
      async def _deliver_to(self, delivery: dict[str, Any], chat_id: str, content: str) -> SendResult:
-@@ -344,6 +368,23 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -395,6 +419,23 @@ class WebhookAdapter(BasePlatformAdapter):
          logger.warning("[webhook] Unknown deliver type: %s", deliver_type)
          return SendResult(success=False, error=f"Unknown deliver type: {deliver_type}")
  
@@ -64,10 +64,10 @@ index 9c7ee6f086..40b5ef5ecf 100644
      def _prune_delivery_info(self, now: float) -> None:
          """Drop delivery_info entries older than the idempotency TTL (bounds the dict by ``rate_limit * TTL``
          even when runs never produce a final response)."""
-@@ -758,7 +799,39 @@ class WebhookAdapter(BasePlatformAdapter):
- 
+@@ -817,7 +858,39 @@ class WebhookAdapter(BasePlatformAdapter):
      async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
-                             event_type: str, delivery_id: str, now: float) -> web.Response:
+                             event_type: str, delivery_id: str, now: float,
+                             pre_upgrade_id: Optional[str] = None) -> web.Response:  # ty: ignore[missing-union-attribute]
 -        """Acknowledge only after the authority commits the immutable delivery."""
 +        """Acknowledge only after the authority commits the immutable delivery.
 +
@@ -105,7 +105,7 @@ index 9c7ee6f086..40b5ef5ecf 100644
          logger.info("[webhook] %s event=%s route=%s prompt_len=%d delivery=%s", request.method, event_type, route_name,
                      len(prompt), delivery_id)
          outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
-@@ -816,7 +889,20 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -878,7 +951,20 @@ class WebhookAdapter(BasePlatformAdapter):
              "deliver": route_config.get("deliver", "log"), "profile": profile,
              "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
              "route": route_name,
@@ -127,7 +127,7 @@ index 9c7ee6f086..40b5ef5ecf 100644
          self._delivery_info_created[session_chat_id] = now
          self._delivery_info_order.append((now, session_chat_id))
          self._prune_delivery_info(now)
-@@ -846,6 +932,15 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -918,6 +1004,15 @@ class WebhookAdapter(BasePlatformAdapter):
          task = asyncio.create_task(self._finalize_delivery(event, authority, receipt))
          self._background_tasks.add(task)
          task.add_done_callback(self._background_tasks.discard)
@@ -143,7 +143,7 @@ index 9c7ee6f086..40b5ef5ecf 100644
          return "accepted"
  
      async def _finalize_delivery(self, event, authority, receipt):
-@@ -864,6 +959,84 @@ class WebhookAdapter(BasePlatformAdapter):
+@@ -936,6 +1031,84 @@ class WebhookAdapter(BasePlatformAdapter):
          except Exception:
              logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)
  

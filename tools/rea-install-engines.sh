@@ -39,7 +39,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
     || note "$(printf '%-14s MISS  %s' ghidra 'set GHIDRA_INSTALL_DIR to a Ghidra 12.2 tree')"
   [[ -n "${REA_JADX_MCP_JAR:-}" && -f "${REA_JADX_MCP_JAR:-}" ]] \
     && note "$(printf '%-14s OK    %s' jadx-mcp "$REA_JADX_MCP_JAR")" \
-    || note "$(printf '%-14s MISS  %s' jadx-mcp 'set REA_JADX_MCP_JAR to jadx-headless-mcp-0.7.1-all.jar')"
+    || note "$(printf '%-14s MISS  %s' jadx-mcp 'set REA_JADX_MCP_JAR to the jadx-headless-mcp all.jar')"
   want java java ""; want apktool apktool ""; want tshark tshark ""; want capinfos capinfos ""
   want binwalk binwalk ""; want unblob unblob ""; want sigrok-cli sigrok ""; want wasm2wat wabt ""
   want pwn pwntools ""; want mitmdump mitmproxy ""; want frida frida ""; want gdb gdb ""
@@ -73,6 +73,22 @@ else
   [[ -s "$ZIP" ]] || curl -sSL --fail --retry 3 -o "$ZIP" \
     https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
   ( cd "$TOOLS" && unzip -q -o "$ZIP" ) && note "ghidra         OK    $GHIDRA_DIR" || note "ghidra         FAIL  download/extract"
+fi
+
+note "== JDK 25 (REA 7.x requires a 64-bit full JDK 25+ for the Ghidra provider) =="
+# The machine's Gradle toolchain is JDK 21 and must stay that way, so this installs a
+# second JDK and leaves JAVA_HOME alone: the plugin points REA at the newest jdk* it
+# finds, which is why the version is not hardcoded here.
+JDK_DIR="$TOOLS/jdk25"
+if [[ -x "$JDK_DIR/bin/java" ]] && "$JDK_DIR/bin/java" -version 2>&1 | grep -qE '"(25|2[6-9])\.'; then
+  note "jdk25          OK    $JDK_DIR"
+else
+  curl -sSL --fail --retry 3 -o "$TOOLS/jdk25.tar.gz" \
+    "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse?project=jdk" \
+    && mkdir -p "$JDK_DIR" \
+    && tar -xzf "$TOOLS/jdk25.tar.gz" -C "$JDK_DIR" --strip-components=1 \
+    && note "jdk25          OK    $JDK_DIR" \
+    || note "jdk25          FAIL  download/extract — REA's Ghidra provider stays unavailable"
 fi
 
 note "== JADX headless MCP jar 0.8.1 (APK decompilation provider) =="

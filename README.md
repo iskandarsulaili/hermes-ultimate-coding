@@ -581,7 +581,7 @@ bash tools/rea-bootstrap.sh              # install/enable everything (install-ul
 `install-ultimate.sh` (step 7b, `HERMES_REA_ENGINES=auto`) and `tools/survive.sh` (section 3c,
 `check`) both call it, so a fresh machine and a rebooted one end up in the same state. Engines are
 installed as the **exact versions REA validates** (WABT 1.0.42, binwalk 3.1.0, native Wakaru
-1.14.0, Ghidra 12.1.4, JADX, Rizin, ilspycmd, tshark, unblob, pwntools, mitmproxy, apktool, gdb,
+1.18.0, Ghidra 12.2, JADX, Rizin, ilspycmd, tshark, unblob, pwntools, mitmproxy, apktool, gdb,
 frida-tools, sigrok, node). Paid/closed providers (Hopper, IDA, JEB) are deliberately **not**
 installed; REA uses them if you supply your own.
 
