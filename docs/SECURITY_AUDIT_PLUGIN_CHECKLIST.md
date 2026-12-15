@@ -99,7 +99,7 @@ of a fourth ad-hoc one).
 ### B4 — Verification and benchmarks — DONE (measured)
 
 - [x] Vendored copy: 18/18 suites, 525/525 assertions, 0 failures.
-- [x] `claude-code/test_security_audit.py`: **16/16 cases** through the real registry — registration/manifest parity, readiness, pin, selftest, advise, unit pipeline E2E (plan → reply → merge → second pass dedupe → cross-unit → final report), diff gate (blocking on a planted defect, then passing on the same defect once the baseline knows it), both validators, five refusal paths, delegate with a real command.
+- [x] `claude-code/test_security_audit.py`: **19/19 cases** through the real registry — registration/manifest parity, readiness, pin, selftest, advise, unit pipeline E2E (plan → reply → merge → second pass dedupe → cross-unit → final report), diff gate (blocking on a planted defect, then passing on the same defect once the baseline knows it), both validators, five refusal paths, delegate with a real command.
 - [x] `advise` on three real repositories (see §6).
 - [x] Full pipeline E2E on a real repo with known defects: 2 findings (2 high), baseline + report.md + SARIF, second check 2 confirmed, cross-unit merged, FINAL-REPORT.md naming its gaps, `validate_coverage` PASS on the example ledger.
 - [x] Diff review E2E: packet 28,410 bytes, gate exit **1** (1 high, blocking) with markdown + SARIF 2.1.0 + Code Quality + JSON; then the same change with a baseline → packet carries `## Known findings` + the finding id, gate exit **0**, `known: 2, known_unlisted: 0`.
@@ -166,7 +166,11 @@ of a fourth ad-hoc one).
 | Skills install idempotency | run 1: 4 installed + 1 synced; run 2 `--check`: **no drift** |
 | Plugin enablement | 186 ms for one plugin via config edit; `--check` on a clean tree: "every installed pack plugin is enabled" |
 | Inventory after install | 21 plugins / 183 tools (was 20 / 169) |
-| Registry test | 16/16 cases (incl. catalog-collision, merge-race and timeout-kill proofs) |
+| Registry test | **19/19 cases** (incl. catalog-collision, merge-race, timeout-kill, symlink-decision and OSV proofs) |
+| Symlink decision | a symlinked file outside the tree → `symlink_decision_required`, then `symlinks="skip"` plans with 1 link skipped |
+| Dependency scan (OSV) | no approval → `approval_required`; approved → **5 advisories** for lodash 4.17.15 in 2.1 s, each with a GHSA/CVE id |
+| Workspace mode | run + workspace directories created **0700** (were 775 via the process umask) |
+| `status` latency | 2.08 s cold (guard scan + node), 0.00 s warm after caching the threat-model list |
 | Repo-wide bridge sweep (`test_coverage.py`) | **exposed 188 · exercised 117 · OK 109 · backend 3 · guarded 5 · FAIL 0**; all 13 unguarded audit tools OK |
 
 ## 7. Verification log
@@ -191,7 +195,7 @@ hermes plugins validate ~/.hermes/plugins/hermes-cloudflare-audit           → 
 python3 tools/sync_plugin_capabilities.py --dry-run                        → 0 manifests would change
 
 # every tool through the real registry, in Hermes' own call shape
-"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 16/16 passed
+"$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py     → 19/19 passed
 
 # the same tools through the MCP bridge a real session uses
 "$(tools/hermes-runtime-python.sh)" claude-code/test_coverage.py           → see §6

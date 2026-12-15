@@ -768,6 +768,37 @@ def case_dependency_scan_gate_and_network() -> str:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def case_symlink_decision_is_required() -> str:
+    """A symlink out of the repo must need an explicit decision, not be followed.
+
+    The skill's own rule: a symlink can point outside the tree, so the planner stops
+    and asks. That refusal is also the only thing standing between an audit and
+    reading files that were never part of the target.
+    """
+    root = Path(tempfile.mkdtemp(prefix="sa-link-"))
+    try:
+        repo = make_repo(root)
+        outside = root / "outside-secret.txt"
+        outside.write_text("not part of the repository\n", encoding="utf-8")
+        (repo / "src" / "leak.txt").symlink_to(outside)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a",
+                        "commit", "-qm", "symlink"], check=True, capture_output=True)
+
+        first = call("security_audit_plan_units", repo=str(repo), run="new")
+        assert first.get("error") == "symlink_decision_required", \
+            f"the planner did not ask about the symlink: {first.get('error') or first.get('ok')}"
+
+        skipped = call("security_audit_plan_units", repo=str(repo), run="latest", symlinks="skip")
+        assert skipped.get("ok"), f"symlinks=skip failed: {skipped.get('error')}"
+        plan = skipped.get("plan") or {}
+        assert plan.get("units_count"), f"no unit after skipping the symlink: {plan}"
+        links = (plan.get("symlinks") or {}).get("links") or []
+        return f"refused without a decision, then planned with {len(links)} link(s) skipped"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 CASES = [
     ("registration matches plugin.yaml", case_registration_matches_manifest),
     ("name is free of catalog collision", case_name_is_free_of_catalog_collision),
@@ -777,6 +808,7 @@ CASES = [
     ("concurrent merges do not corrupt", case_concurrent_merges_do_not_corrupt),
     ("timeout kills the process group", case_timeout_kills_the_process_group),
     ("workspace is owner-only", case_workspace_is_owner_only),
+    ("symlink needs an explicit decision", case_symlink_decision_is_required),
     ("dependency scan gate + OSV", case_dependency_scan_gate_and_network),
     ("pinned upstream commit reported", case_pinned_commit_is_reported),
     ("vendored suites are green", case_selftest_is_green),

@@ -221,6 +221,7 @@ fi
 if [[ $RUN_VALIDATE -eq 1 ]]; then
     section "[8] hermes plugins validate (per plugin)"
     hermes_bin="$(command -v hermes || true)"
+    exceptions="$REPO/docs/validator-exceptions.txt"
     if [[ -z "$hermes_bin" ]]; then
         gap "no hermes binary on PATH"
     else
@@ -230,9 +231,27 @@ if [[ $RUN_VALIDATE -eq 1 ]]; then
             [[ -f "$src/plugin.yaml" ]] || continue
             if out="$("$hermes_bin" plugins validate "$HERMES_HOME/plugins/$name" 2>&1)"; then
                 ok "$name"
-            else
-                gap "$name: $(printf '%s' "$out" | grep -iE "error|fail" | head -1 | cut -c1-90)"
+                continue
             fi
+            # A reviewable exception (docs/validator-exceptions.txt) is printed on every
+            # run but does not fail the gate; anything else is a gap.
+            rules="$(printf '%s\n' "$out" | sed -n 's/^✗ \([^—]*\) —.*/\1/p' | sed 's/[[:space:]]*$//')"
+            unexplained=0
+            while IFS= read -r rule; do
+                [[ -z "$rule" ]] && continue
+                reason=""
+                if [[ -f "$exceptions" ]]; then
+                    reason="$(grep -F "$name: $rule —" "$exceptions" 2>/dev/null | head -1 | sed "s/^$name: $rule — *//")"
+                fi
+                if [[ -n "$reason" ]]; then
+                    printf '  ⚠ %s · %s — accepted: %s\n' "$name" "$rule" "${reason:0:120}"
+                else
+                    gap "$name: $rule ($(printf '%s\n' "$out" | grep -F "✗ $rule" | head -1 | cut -c1-70))"
+                    unexplained=1
+                fi
+            done <<< "$rules"
+            [[ $unexplained -eq 0 && -z "$rules" ]] && \
+                gap "$name: validation failed without a rule line ($(printf '%s' "$out" | tail -1 | cut -c1-60))"
         done
     fi
 fi

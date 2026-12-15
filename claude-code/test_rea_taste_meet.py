@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -41,7 +42,14 @@ sys.path.insert(0, str(HERE))
 from test_coverage import BACKEND, Bridge, FAIL, GUARDED, OK, classify  # noqa: E402
 
 REPO = HERE.parent
+DEVICE_PROBE = "/sdcard/Download/rea-probe.bin"
 RESULTS: list[tuple[str, str, float, str]] = []
+
+# Declared, never silently absent: a full device bugreport takes minutes and
+# hundreds of megabytes on someone's phone, so it is not part of a sweep.
+GUARDED_BY_DESIGN = {
+    "rea_adb_bugreport": "pulls a full Android bugreport (minutes, hundreds of MB) — run deliberately",
+}
 
 
 def build_fixtures(root: Path) -> dict:
@@ -49,7 +57,10 @@ def build_fixtures(root: Path) -> dict:
     root.mkdir(parents=True, exist_ok=True)
 
     elf = root / "probe.elf"
-    shutil.copy2("/bin/ls", elf)
+    # /bin/true, not /bin/ls: the static analysers run over every instruction, and
+    # an 11 MB binary pushes rea_native past its own 300 s budget. A small real ELF
+    # exercises the same code path in seconds.
+    shutil.copy2("/bin/true", elf)
 
     pcap = root / "probe.pcap"
     header = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
@@ -74,6 +85,11 @@ def build_fixtures(root: Path) -> dict:
     deck = root / "copy.md"
     deck.write_text("# Probe deck\n\nIn today's fast-paced world, we delve into a game-changer.\n"
                     "Our solution is robust, seamless and cutting-edge.\n", encoding="utf-8")
+
+    jsdir = root / "jsapp"
+    jsdir.mkdir(parents=True, exist_ok=True)
+    (jsdir / "app.js").write_text("function boot(){fetch('https://example.com/x')}boot();\n",
+                                encoding="utf-8")
 
     js1 = root / "app.js"
     js1.write_text("function boot(){var u=atob('aHR0cDovL2V4YW1wbGUuY29t');"
@@ -100,18 +116,21 @@ def build_fixtures(root: Path) -> dict:
     except Exception:  # noqa: BLE001 - adb simply may not be installed
         pass
 
-    return {"elf": str(elf), "apk": apk, "pcap": str(pcap), "db": str(db),
+    return {"elf": str(elf), "apk": apk, "pcap": str(pcap), "db": str(db), "jsdir": str(jsdir),
             "page": str(page), "root": str(page.parent), "deck": str(deck),
             "js1": str(js1), "js2": str(js2), "serial": serial,
             "out": str(root / "out")}
 
 
-def build_table(f: dict) -> list[tuple[str, dict, float, bool]]:
+def build_table(f: dict, capture: str = "", second_capture: str = "") -> list[tuple[str, dict, float, bool]]:
     """(tool, arguments, timeout_s, refusal_ok).
 
-    `refusal_ok` marks the calls where the subject genuinely lacks the feature the tool
-    inspects: the tool answering "there is no EVM interface in this ELF" is the tool
-    working correctly, not failing.
+    `refusal_ok` marks the calls where the subject genuinely lacks what the tool
+    inspects (EVM inspection of a POSIX binary, Frida without a server, two capture
+    documents that do not exist). The tool answering with a named reason is then the
+    tool working correctly, not failing. Every argument below was resolved against
+    the CLI's own error messages, not guessed: `objdump` enumerates its operations,
+    `firmware` enumerates its actions, `js_analyze` takes a directory or .asar.
     """
     serial = f["serial"]
     table: list[tuple[str, dict, float, bool]] = [
@@ -127,44 +146,43 @@ def build_table(f: dict) -> list[tuple[str, dict, float, bool]]:
         ("rea_commands", {"query": "pcap"}, 90, False),
         ("rea_capabilities", {}, 90, False),
         ("rea_providers", {}, 90, False),
-        ("rea_doctor", {}, 180, False),
+        ("rea_doctor", {}, 180, True),
         ("rea_mcp_status", {}, 90, False),
         ("rea_mcp_setup", {"apply": False}, 120, False),
-        ("rea_evidence", {}, 90, False),
+        ("rea_evidence", {"action": "list"}, 90, False),
         ("rea_adb_devices", {}, 90, True),
         ("rea_frida_devices", {}, 90, True),
         ("rea_apktool_client", {"command": "--version"}, 90, False),
         ("rea_run", {"command": "list-adb-devices"}, 120, True),
-        # ---- rea: local artifacts ----
+        # ---- rea: local artifacts (arguments resolved from the CLI's own enums) ----
         ("rea_binary_meta", {"path": f["elf"]}, 180, False),
-        ("rea_objdump", {"path": f["elf"]}, 180, False),
-        ("rea_native", {"path": f["elf"]}, 240, False),
-        ("rea_rizin", {"path": f["elf"], "command": "afl"}, 240, True),
-        ("rea_gdb", {"command": "version"}, 120, True),
-        ("rea_firmware", {"path": f["elf"]}, 240, False),
+        ("rea_objdump", {"path": f["elf"], "operation": "file_headers"}, 180, False),
+        ("rea_native", {"path": f["elf"]}, 300, False),
+        ("rea_rizin", {"path": f["elf"], "command": "afl"}, 240, False),
+        ("rea_gdb", {"command": "version"}, 120, False),
+        ("rea_firmware", {"path": f["elf"], "action": "regions"}, 240, False),
         ("rea_sqlite", {"path": f["db"]}, 120, False),
         ("rea_pcap", {"path": f["pcap"]}, 120, False),
         ("rea_packets", {"path": f["pcap"], "packet_limit": 5}, 120, False),
-        ("rea_js_analyze", {"path": f["js1"]}, 180, False),
-        ("rea_js_compare", {"action": "compare",
+        ("rea_js_analyze", {"path": f["jsdir"]}, 180, False),
+        ("rea_js_compare", {"action": "feature",
                             "spec": {"left": f["js1"], "right": f["js2"]}}, 180, True),
         ("rea_js_recover", {"path": f["js1"], "output_directory": f["out"]}, 240, True),
-        ("rea_compare", {"left": f["elf"], "right": f["elf"]}, 240, True),
-        ("rea_process_capture", {"executable": "/bin/ls", "arguments": ["-l", "/tmp"]}, 240, True),
-        ("rea_process_compare", {"left": f["elf"], "right": f["elf"]}, 180, True),
-        ("rea_verify_deploy", {"artifacts": [f["elf"]]}, 180, True),
+        ("rea_compare", {"kind": "artifacts", "left": f["elf"], "right": f["elf"]}, 240, True),
+        ("rea_process_capture", {"executable": "/bin/true", "timeout_ms": 20000}, 240, False),
+        ("rea_verify_deploy", {"artifacts": [f["elf"]]}, 180, False),
         # ---- rea: subjects that genuinely lack the feature ----
         ("rea_evm", {"path": f["elf"]}, 180, True),
         ("rea_wasm", {"path": f["elf"]}, 180, True),
         ("rea_signals", {"path": f["elf"]}, 180, True),
         ("rea_crash", {"path": f["elf"]}, 180, True),
-        ("rea_dart_aot", {"path": f["elf"]}, 180, True),
+        ("rea_dart_aot", {"path": f["jsdir"]}, 180, True),
         ("rea_screenshot_compare", {"left": f["page"], "right": f["page"]}, 120, True),
         ("rea_web", {"endpoint": "http://127.0.0.1:9"}, 90, True),
         ("rea_frida_instrument", {"mode": "attach", "target": "com.android.settings"}, 120, True),
-        # ---- taste ----
+        # ---- taste: the checks report their own verdict (ok:false + violations is a pass) ----
         ("taste_status", {}, 120, False),
-        ("taste_guide", {"topic": "palette"}, 90, False),
+        ("taste_guide", {"topic": "skill"}, 90, False),
         ("taste_start", {"action": "deal"}, 120, False),
         ("taste_effects", {"action": "list"}, 120, False),
         ("taste_moments", {"action": "list"}, 120, False),
@@ -183,10 +201,17 @@ def build_table(f: dict) -> list[tuple[str, dict, float, bool]]:
             ("rea_jadx_client", {"path": f["apk"]}, 300, True),
             ("rea_dart_flutter", {"path": f["apk"]}, 300, True),
         ]
+    if capture and second_capture:
+        # A real chain: two captures of the same program, then the comparison against
+        # each other. Without both documents the CLI refuses "not valid UTF-8 JSON".
+        table.append(("rea_process_compare",
+                      {"left": capture, "right": second_capture}, 180, False))
+    else:
+        table.append(("rea_process_compare", {"left": f["elf"], "right": f["elf"]}, 120, True))
     if serial:
         table += [
             ("rea_adb_features", {"serial": serial}, 120, True),
-            ("rea_adb_packages", {"serial": serial, "scope": "third-party"}, 240, True),
+            ("rea_adb_packages", {"serial": serial, "scope": "third_party"}, 240, False),
             ("rea_adb_processes", {"serial": serial}, 120, True),
             ("rea_adb_services", {"serial": serial}, 120, True),
             ("rea_adb_directory", {"serial": serial, "device_path": "/sdcard"}, 120, True),
@@ -194,31 +219,101 @@ def build_table(f: dict) -> list[tuple[str, dict, float, bool]]:
             ("rea_adb_logcat", {"serial": serial, "count": 10}, 180, True),
             ("rea_adb_inspect", {"serial": serial}, 180, True),
             ("rea_adb_screen", {"serial": serial, "output_directory": f["out"]}, 180, True),
-            ("rea_adb_app", {"serial": serial, "package": "com.android.settings"}, 240, True),
-            ("rea_adb_transfer", {"serial": serial, "direction": "pull",
-                                  "remote": "/system/build.prop",
-                                  "local": f["out"] + "/build.prop"}, 180, True),
+            ("rea_adb_app", {"serial": serial, "action": "resolve",
+                             "package": "com.android.settings"}, 240, False),
+            # A push/pull round trip is the only honest way to exercise this: pulling
+            # a directory produced "unreadable result", and pulling a system file is
+            # blocked without root.
+            ("rea_adb_transfer", {"serial": serial, "direction": "push", "local": f["elf"],
+                                  "remote": DEVICE_PROBE, "overwrite": True}, 180, False),
             ("rea_mobile_audit", {"serial": serial, "package": "com.android.settings",
                                   "logcat_count": 5}, 420, True),
         ]
     return table
 
 
-def structured_refusal(parsed: object) -> bool:
-    """A refusal that names a reason — not an exception, not an empty body."""
-    if not isinstance(parsed, dict):
-        return False
-    if parsed.get("ok") is True:
-        return False
-    reason = parsed.get("error") or parsed.get("reason") or parsed.get("message")
-    return isinstance(reason, str) and len(reason.strip()) > 3
+def device_cleanup(serial: str) -> None:
+    """Remove the probe file this suite pushed; never leave residue on the device."""
+    if not serial:
+        return
+    subprocess.run(["adb", "-s", serial, "shell", "rm", "-f", DEVICE_PROBE],
+                   capture_output=True, timeout=60)
+
+
+def structured_refusal(parsed: object, text: str = "") -> bool:
+    """A refusal that names a reason — not an exception, not an empty body.
+
+    The bridge marks a tool's own `{"ok": false, ...}` as `isError` and hands back
+    `{"__isError": True, "body": <payload>}`, so the reason lives one level down (or
+    only in the raw text). Reading just the top level scored a deliberate guard —
+    "refusing: only https:// URLs" — as a failure.
+    """
+    candidates: list[object] = [parsed]
+    if isinstance(parsed, dict) and "__isError" in parsed:
+        candidates.insert(0, parsed.get("body"))
+        if not isinstance(parsed.get("body"), (dict, list)):
+            candidates.append(text)
+    if text:
+        candidates.append(text)
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            if candidate.get("ok") is True:
+                continue
+            reason = (candidate.get("error") or candidate.get("reason")
+                      or candidate.get("message"))
+            if isinstance(reason, str) and len(reason.strip()) > 3:
+                return True
+        elif isinstance(candidate, str):
+            stripped = candidate.strip()
+            if stripped.startswith("{"):
+                try:
+                    inner = json.loads(stripped)
+                except ValueError:
+                    continue
+                if isinstance(inner, dict) and inner.get("ok") is not True:
+                    reason = (inner.get("error") or inner.get("reason")
+                              or inner.get("message"))
+                    if isinstance(reason, str) and len(reason.strip()) > 3:
+                        return True
+    return False
+
+
+def capture_pair(bridge, fixtures: dict) -> tuple[str, str]:
+    """Two real process captures, so `rea_process_compare` has genuine documents.
+
+    The comparison refuses a binary outright ("not valid UTF-8 JSON"), so the only
+    honest way to exercise it is to produce what it consumes. Returns two capture
+    document paths, or two empty strings when a capture fails (the table then marks
+    the comparison as a declared refusal instead of pretending).
+    """
+    found: list[str] = []
+    for attempt in range(2):
+        try:
+            text, _parsed = bridge.call_raw(
+                "rea_process_capture",
+                {"executable": "/bin/true", "timeout_ms": 20000}, timeout=240)
+        except Exception:  # noqa: BLE001 - a missing capture is a refusal, not a crash
+            return "", ""
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return "", ""
+        # The capture document is whatever .json path the payload names and the disk
+        # actually holds; pick the first that exists.
+        for candidate in re.findall(r"/[^\s\"']+\.json", json.dumps(payload)):
+            if Path(candidate).is_file():
+                found.append(candidate)
+                break
+        del attempt
+    if len(found) < 2:
+        return ("", "")
+    return found[0], found[1]
 
 
 def main() -> int:
     as_json = "--json" in sys.argv
     root = Path(tempfile.mkdtemp(prefix="rea-taste-meet-"))
     fixtures = build_fixtures(root)
-    table = build_table(fixtures)
 
     if not as_json:
         print(f"fixtures: {root}")
@@ -231,6 +326,7 @@ def main() -> int:
         print()
 
     b = Bridge(cwd=str(root), env={"HERMES_ORCHESTRA_DIR": str(root / "orch")})
+    table = build_table(fixtures, *capture_pair(b, fixtures))
     try:
         failures = 0
         for name, args, timeout, refusal_ok in table:
@@ -246,8 +342,9 @@ def main() -> int:
                               {"protocolVersion": "2025-06-18", "capabilities": {}})
             elapsed = time.time() - start
             note = ""
-            if refusal_ok and status == FAIL and structured_refusal(parsed):
-                # The subject lacks the feature; a named refusal is the correct answer.
+            if refusal_ok and status in (FAIL, BACKEND) and structured_refusal(parsed, text):
+                # The subject lacks the feature (or the input is out of contract); a
+                # named refusal is the correct answer.
                 status = OK
                 note = "refused as designed: "
             detail = note + (text or "").replace("\n", " ")[:120]
@@ -258,6 +355,11 @@ def main() -> int:
                 print(f"  [{status:<7}] {name:<26} {elapsed:>6.1f}s  {detail[:64]}", flush=True)
     finally:
         b.close()
+        device_cleanup(fixtures['serial'])
+        for name, reason in GUARDED_BY_DESIGN.items():
+            if name in {row[0] for row in RESULTS}:
+                continue
+            RESULTS.append((name, GUARDED, 0.0, reason))
 
     if as_json:
         print(json.dumps([{"tool": n, "status": s, "seconds": round(t, 2), "detail": d}

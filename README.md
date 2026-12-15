@@ -425,15 +425,18 @@ sweep covers the audit chain end to end.
 HERMES_SECURITY_AUDIT_FULL_TEST=1 "$(tools/hermes-runtime-python.sh)" claude-code/test_security_audit.py
 ```
 
-16 checks on the security-audit plugin, every one of them driven through
+19 checks on the security-audit plugin, every one of them driven through
 Hermes' own call shape (`handler(args_dict) -> str`) rather than by calling the
 handler directly — which is how the two contract bugs behind it were found. It
 runs a real audit chain on a throwaway repo (plan → reviewer reply → merge →
 cross-unit → final report), a diff review that blocks on a planted defect and
 then passes once the baseline knows it, the five refusal paths, the vendored
-skill's own 3 suites (all 18 with `FULL_TEST=1`), and the two failure modes that
-are easy to assume: 16 concurrent run allocations must stay distinct, and a
-timed-out step must report it and leave no grandchild process behind.
+skill's own 3 suites (all 18 with `FULL_TEST=1`), and the failure modes that are
+easy to assume: 16 concurrent run allocations must stay distinct, a timed-out step
+must report it and leave no grandchild process behind, the workspace must be
+owner-only, a symlink out of the tree must need an explicit decision, and the one
+networked step must refuse without approval and return real OSV advisories with it
+(`HERMES_SECURITY_AUDIT_NETWORK_TEST=1`).
 
 ## 🧠 MoA Preset — max-think-def-output
 

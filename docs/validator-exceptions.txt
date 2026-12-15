@@ -1,0 +1,12 @@
+# Reviewed exceptions to `hermes plugins validate`
+#
+# One line per accepted finding, so the completeness gate can stay strict without
+# either hiding a real failure or failing the build for a design the plugin cannot
+# avoid. Every entry is printed on every run — an exception here is visible, not
+# silenced. Format:
+#
+#   <plugin>: <validator rule> — <why it is accepted>; <what a real fix would be>
+#
+# Remove a line the moment the plugin stops needing it: the gate will then fail until
+# the finding is gone, which is the point.
+hermes-moa-trigger: no core override — wraps agent.moa_loop.build_moa_facade to keep a handle on live MoA facades so /moa-flush can invalidate the turn-scoped reference cache; Hermes exposes no public "facade created" hook, and the wrap is a tracking shim, not behaviour the plugin owns; a real fix is a public facade-tracking hook in core, tracked as an upstream ask rather than a silent patch.

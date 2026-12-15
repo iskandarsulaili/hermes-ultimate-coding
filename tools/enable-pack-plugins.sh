@@ -39,6 +39,19 @@ esac
 
 say() { printf '%s\n' "$*"; }
 
+# Two runs of this (cron @reboot plus a manual one, or two sessions) would both read
+# config.yaml, both append, and the later write would drop the earlier one's names.
+# A lock file makes the read-modify-write atomic between processes; without flock(1)
+# the script still works, it just loses that guarantee.
+LOCK_FILE="$HERMES_HOME/state/pack-plugins.lock"
+if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+    exec 9>"$LOCK_FILE" 2>/dev/null || true
+    if [[ -e /proc/self/fd/9 ]]; then
+        flock -w 60 9 || say "  ! could not take the enable lock — continuing unlocked"
+    fi
+fi
+
 [ -d "$PLUGIN_DIR" ] || { say "no plugins directory at $PLUGIN_DIR — nothing installed"; exit 0; }
 [ -f "$CONFIG" ] || { say "no config.yaml at $CONFIG"; exit 2; }
 

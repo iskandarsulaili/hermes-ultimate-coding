@@ -32,6 +32,16 @@ REPO="${REPO_DIR:-$(cd "$SELF_DIR/.." && pwd)}"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 SKILLS_DST="$HERMES_HOME/skills"
 
+# Two runs at once (the @reboot cron plus a manual one, or two sessions) would copy
+# the same skill tree concurrently: `cp` is not atomic, so a reader — the curator, or
+# Hermes loading the skill — can catch a half-written SKILL.md.
+if [ "${1:-}" != "--check" ] && command -v flock >/dev/null 2>&1; then
+    LOCK_FILE="$HERMES_HOME/state/pack-skills.lock"
+    mkdir -p "$HERMES_HOME/state" 2>/dev/null
+    exec 8>"$LOCK_FILE" 2>/dev/null
+    [ -e /proc/self/fd/8 ] && { flock -w 120 8 || echo "  ! could not take the skills lock — continuing unlocked"; }
+fi
+
 CHECK=0
 FORCE=()
 while [ $# -gt 0 ]; do
