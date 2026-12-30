@@ -1005,7 +1005,7 @@ def _collect_kb_pages(tree: Dict[str, Any], out: Dict[str, Dict[str, Any]]) -> N
                 name = str(node.get("name") or "page")
                 rel = f"{GEN_PAGES}/{_slugify(name)}-{str(node['id'])[:8]}.md"
                 if rel not in out:
-                    # body is filled by the caller (needs a network fetch); placeholder
+                    # body is filled by _fill_kb_pages in the same run (needs a network fetch)
                     out[rel] = {"body": f"# {name}\n\n_Page content is fetched in the same run._\n",
                                 "source_memory_ids": [], "source_refs": [str(node["id"])],
                                 "kind": "page", "needs_fetch": True}
