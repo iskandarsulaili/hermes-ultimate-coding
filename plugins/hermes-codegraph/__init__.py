@@ -262,7 +262,7 @@ def _handle_codegraph_search(args: dict, **kwargs: Any) -> str:
     """Full-text search for symbols, files, and identifiers."""
     try:
         query = args.get("query", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not query:
             return json.dumps({"error": "query is required"})
         return _cg_tool_run(["query", query], project)
@@ -274,7 +274,7 @@ def _handle_codegraph_callers(args: dict, **kwargs: Any) -> str:
     """Find every caller of a function, method, or symbol."""
     try:
         symbol = args.get("symbol", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not symbol:
             return json.dumps({"error": "symbol is required"})
         return _cg_tool_run(["callers", symbol], project)
@@ -286,7 +286,7 @@ def _handle_codegraph_callees(args: dict, **kwargs: Any) -> str:
     """Find every callee of a function or method — what it calls."""
     try:
         symbol = args.get("symbol", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not symbol:
             return json.dumps({"error": "symbol is required"})
         return _cg_tool_run(["callees", symbol], project)
@@ -299,7 +299,7 @@ def _handle_codegraph_impact(args: dict, **kwargs: Any) -> str:
     Returns callers, call chain, and dependency graph of affected code."""
     try:
         symbol = args.get("symbol", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not symbol:
             return json.dumps({"error": "symbol is required"})
         return _cg_tool_run(["impact", symbol], project)
@@ -313,7 +313,7 @@ def _handle_codegraph_explore(args: dict, **kwargs: Any) -> str:
     Replaces multiple Read/Grep calls with one query."""
     try:
         task = args.get("task", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not task:
             return json.dumps({"error": "task description is required"})
         return _cg_tool_run(["explore", task], project)
@@ -325,7 +325,7 @@ def _handle_codegraph_node(args: dict, **kwargs: Any) -> str:
     """Get symbol definition — location, signature, and verbatim source."""
     try:
         symbol = args.get("symbol", "")
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         if not symbol:
             return json.dumps({"error": "symbol is required"})
         return _cg_tool_run(["query", symbol], project)
@@ -337,7 +337,7 @@ def _handle_codegraph_status(args: dict, **kwargs: Any) -> str:
     """Check CodeGraph index status for a project — last indexed, file
     count, symbol count, staleness."""
     try:
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         return _cg_tool_run(["status", "--json"], project)
     except Exception as e:
         return json.dumps({"error": str(e)})
@@ -346,7 +346,7 @@ def _handle_codegraph_status(args: dict, **kwargs: Any) -> str:
 def _handle_codegraph_files(args: dict, **kwargs: Any) -> str:
     """List indexed files in the project, optionally filtered by extension."""
     try:
-        project = args.get("project", "")
+        project = args.get("project_dir") or args.get("project") or ""
         return _cg_tool_run(["files"], project)
     except Exception as e:
         return json.dumps({"error": str(e)})

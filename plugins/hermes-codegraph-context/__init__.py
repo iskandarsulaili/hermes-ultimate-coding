@@ -44,6 +44,24 @@ _db_manager = None
 _code_finder = None
 
 
+def _active_env_python() -> str:
+    """Interpreter that owns the site-packages THIS process imports from.
+
+    Hermes launches plugins from the tools python but puts the PM venv's
+    site-packages on sys.path, so sys.executable is not the env plugins import
+    from: a pip install into sys.executable lands outside sys.path and the
+    import right after still fails. Prefer the venv python that parents a
+    sys.path site-packages directory.
+    """
+    for entry in sys.path:
+        pp = Path(entry)
+        if pp.name == "site-packages" and pp.is_dir():
+            for cand in (pp.parents[2] / "bin" / "python", pp.parents[1] / "bin" / "python"):
+                if cand.exists():
+                    return str(cand)
+    return sys.executable
+
+
 def _ensure_installed() -> bool:
     """Auto-install codegraphcontext if not found.
 
@@ -74,7 +92,7 @@ def _ensure_installed() -> bool:
             from _shared.deps import _normalize_install_cmd, _stream_cmd
 
             cmd = _normalize_install_cmd(
-                [sys.executable, "-m", "pip", "install", "codegraphcontext"]
+                [_active_env_python(), "-m", "pip", "install", "codegraphcontext"]
             )
             _stream_cmd(cmd, label="  cgc-deps", timeout=300)
             import codegraphcontext  # noqa: F401
@@ -215,6 +233,18 @@ def _cgc_tool(action: str, params: Dict[str, Any] = None) -> str:
     level so every consumer sees it without knowing the nesting.
     """
     result = _run_analysis(action, params)
+    # First use on a repo: codegraphcontext answers "did not match any indexed
+    # repository" and every analysis comes back empty. Index once, then retry,
+    # so the tool works without a manual `cgc index` step.
+    if (isinstance(result, dict)
+            and "did not match any indexed" in str(result.get("repo_path_warning", ""))
+            and action not in ("index", "stats")):
+        index_project = (params or {}).get("project_path") or (params or {}).get("repo_path")
+        if index_project:
+            logger.info("cgc: first use on %s — indexing…", index_project)
+            idx = _run_analysis("index", {"project_path": index_project})
+            if not (isinstance(idx, dict) and idx.get("error")):
+                result = _run_analysis(action, params)
     if isinstance(result, dict):
         inner = result.get("results")
         if isinstance(inner, dict) and inner.get("error"):
