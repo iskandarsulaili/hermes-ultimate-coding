@@ -416,7 +416,12 @@ def _run_qmd(args: List[str], timeout: int = VAULT_CLI_TIMEOUT) -> Dict[str, Any
             return {"error": f"qmd failed: {r.stderr[:500]}"}
         # Try to parse as JSON
         try:
-            return json.loads(r.stdout)
+            parsed = json.loads(r.stdout)
+            # qmd 2.x prints a JSON array for `--format json`; older builds printed
+            # an object with a "results" key. Normalise both shapes.
+            if isinstance(parsed, list):
+                return {"results": parsed}
+            return parsed
         except json.JSONDecodeError:
             return {"result": r.stdout.strip()}
     except subprocess.TimeoutExpired:
@@ -495,7 +500,7 @@ class _VaultEngine:
                 # Skip the hybrid call entirely: with the embedder/reranker absent
                 # QMD stalls until the subprocess timeout, so probing it would cost
                 # a full 60 s per search before the fallback below could run.
-                fallback = _run_qmd(["search", query])
+                fallback = _run_qmd(["search", query, "--format", "json"])
                 fallback = fallback if isinstance(fallback, dict) else {"result": fallback}
                 fallback.setdefault("mode", "keyword")
                 fallback.setdefault("note", (
@@ -506,13 +511,13 @@ class _VaultEngine:
                     "embedding/rerank models and enable hybrid search."))
                 return fallback
 
-            result = _run_qmd(["query", query, "--limit", str(limit)])
+            result = _run_qmd(["query", query, "--limit", str(limit), "--format", "json"])
             failed = "error" in result or not result.get("results")
             if not failed:
                 result.setdefault("mode", "hybrid")
                 return result
 
-            fallback = _run_qmd(["search", query])
+            fallback = _run_qmd(["search", query, "--format", "json"])
             if "error" in fallback and "error" in result:
                 # Report the original (richer) failure, and say what was tried.
                 return {
