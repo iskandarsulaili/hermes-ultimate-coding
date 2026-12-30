@@ -314,6 +314,98 @@ else
     printf '%s\n' "$out" | grep -q "need attention" && fails=$((fails+1))
 fi
 
+# ── 3d. Vault <-> Hindsight bridge ──────────────────────────────────────
+# Keeps the Obsidian vault and the Hindsight bank in one memory: changed notes
+# are retained to Hindsight, Hindsight's memory is projected back into the vault
+# as generated notes, and edits to generated notes are captured as corrections.
+# The script lives at ~/.hermes/bin and runs from a 3-minute user timer; the
+# hermes-vault plugin also spawns one detached sync at session start.
+say ""
+say "[3d] vault <-> Hindsight bridge"
+BRIDGE_SRC="$SELF_DIR/vault_hindsight_bridge.py"
+BRIDGE_DST="$HERMES_HOME/bin/vault_hindsight_bridge.py"
+BRIDGE_UNITS_SRC="$REPO/systemd"
+BRIDGE_UNITS_DST="$HOME/.config/systemd/user"
+BRIDGE_STATUS_JSON="$HERMES_HOME/state/vault-hindsight-bridge/status.json"
+bridge_fail=0
+if [[ ! -f "$BRIDGE_SRC" ]]; then
+    say "  ! tools/vault_hindsight_bridge.py missing"
+    bridge_fail=1
+else
+    mkdir -p "$HERMES_HOME/bin"
+    if [[ ! -f "$BRIDGE_DST" ]] || ! cmp -s "$BRIDGE_SRC" "$BRIDGE_DST"; then
+        if [[ $CHECK -eq 1 ]]; then
+            say "  STALE bridge script ($BRIDGE_DST differs from repo)"
+            bridge_fail=1
+        else
+            cp "$BRIDGE_SRC" "$BRIDGE_DST"
+            chmod 755 "$BRIDGE_DST"
+            say "  installed $BRIDGE_DST"
+        fi
+    else
+        say "  ok      bridge script in sync"
+    fi
+fi
+if [[ $bridge_fail -eq 0 ]]; then
+    units_changed=0
+    for unit in hermes-vault-bridge.service hermes-vault-bridge.timer; do
+        src="$BRIDGE_UNITS_SRC/$unit"
+        dst="$BRIDGE_UNITS_DST/$unit"
+        if [[ ! -f "$src" ]]; then
+            say "  ! missing repo unit $unit"
+            bridge_fail=1
+            continue
+        fi
+        if [[ ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+            if [[ $CHECK -eq 1 ]]; then
+                say "  STALE unit $unit"
+                bridge_fail=1
+            else
+                mkdir -p "$BRIDGE_UNITS_DST"
+                cp "$src" "$dst"
+                units_changed=1
+                say "  installed unit $unit"
+            fi
+        fi
+    done
+    if [[ $units_changed -eq 1 && $CHECK -eq 0 ]]; then
+        systemctl --user daemon-reload 2>/dev/null || true
+    fi
+    if [[ $CHECK -eq 1 ]]; then
+        if [[ "$(systemctl --user is-enabled hermes-vault-bridge.timer 2>/dev/null)" == "enabled" ]]; then
+            say "  ok      hermes-vault-bridge.timer enabled"
+        else
+            say "  NOT-ENABLED hermes-vault-bridge.timer"
+            bridge_fail=1
+        fi
+        age="$(/usr/bin/python3 -c 'import json,sys,time
+try:
+    d=json.load(open(sys.argv[1]))
+    ts=d.get("last_sync_finished_ts")
+    print(int(time.time()-ts) if ts else -1)
+except Exception:
+    print(-1)' "$BRIDGE_STATUS_JSON" 2>/dev/null || echo -1)"
+        if [[ "$age" == "-1" ]]; then
+            say "  bridge has never completed a sync"
+            bridge_fail=1
+        elif [[ "$age" -gt 1800 ]]; then
+            say "  STALE bridge last sync ${age}s ago (timer dead?)"
+            bridge_fail=1
+        else
+            say "  ok      bridge fresh (last sync ${age}s ago)"
+        fi
+    else
+        systemctl --user enable --now hermes-vault-bridge.timer >/dev/null 2>&1 || true
+        if /usr/bin/python3 "$BRIDGE_DST" sync --quiet; then
+            say "  ok      bridge sync ran"
+        else
+            say "  ! bridge sync returned non-zero (see ~/.hermes/logs/vault-hindsight-bridge.log)"
+            bridge_fail=1
+        fi
+    fi
+fi
+[[ $bridge_fail -ne 0 ]] && fails=$((fails+1))
+
 # ── 4. Services enabled for boot ──────────────────────────────────────
 # `searxng` ships as a USER unit (it runs as this user next to the plugins that
 # call it). A plain `systemctl enable` resolves against the SYSTEM manager, which
@@ -352,6 +444,9 @@ if command -v systemctl >/dev/null 2>&1; then
         fi
     done <<'UNITS'
 searxng.service
+hindsight-api.service
+hermes-vault-index.timer
+hermes-vault-bridge.timer
 UNITS
 fi
 # The Hermes gateway runs as a USER unit; it needs linger to start at boot

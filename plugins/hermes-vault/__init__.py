@@ -604,6 +604,7 @@ class _VaultEngine:
         }
         if err or self._error:
             result["error"] = err or self._error
+        result["hindsight_bridge"] = _bridge_status()
         return result
 
     def standup(self) -> str:
@@ -647,6 +648,98 @@ class _VaultEngine:
 
 
 _engine = _VaultEngine()
+
+
+# ── Hindsight bridge wiring ─────────────────────────────────────────────────
+# The vault <-> Hindsight bridge lives in hermes-ultimate-coding/tools (installed
+# to ~/.hermes/bin). Hindsight is the memory provider; this plugin only kicks a
+# background sync at session start and reports the bridge's state in vault_status.
+_BRIDGE_STATE_DIR = Path(
+    os.environ.get("VAULT_HINDSIGHT_STATE_DIR", "~/.hermes/state/vault-hindsight-bridge")
+).expanduser()
+_BRIDGE_AUTOSYNC = os.environ.get("HERMES_VAULT_BRIDGE_AUTOSYNC", "1").strip().lower() not in (
+    "0", "false", "no", "off")
+_BRIDGE_MIN_INTERVAL_SECONDS = _env_int("HERMES_VAULT_BRIDGE_MIN_INTERVAL", 20)
+
+
+def _bridge_script() -> Optional[str]:
+    """Locate the bridge script; env override wins, then install dir, then repo."""
+    cands = []
+    explicit = os.environ.get("HERMES_VAULT_BRIDGE_SCRIPT", "").strip()
+    if explicit:
+        cands.append(Path(explicit).expanduser())
+    cands.append(Path("~/.hermes/bin/vault_hindsight_bridge.py").expanduser())
+    cands.append(Path("~/hermes-ultimate-coding/tools/vault_hindsight_bridge.py").expanduser())
+    for p in cands:
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def _bridge_status() -> Dict[str, Any]:
+    """Compact bridge snapshot from the state dir; never raises, never hits the network."""
+    path = _BRIDGE_STATE_DIR / "status.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"present": False, "state_dir": str(_BRIDGE_STATE_DIR)}
+    if not isinstance(data, dict):
+        return {"present": False, "state_dir": str(_BRIDGE_STATE_DIR)}
+    last = data.get("last_sync") if isinstance(data.get("last_sync"), dict) else None
+    return {
+        "present": True,
+        "bank": data.get("bank"),
+        "vault_dir": data.get("vault_dir"),
+        "hindsight_healthy": data.get("hindsight_healthy"),
+        "notes": data.get("notes"),
+        "generated_files": (data.get("generated") or {}).get("files"),
+        "corrections_total": (data.get("corrections") or {}).get("total"),
+        "pending_deletes": data.get("pending_deletes"),
+        "last_sync": last,
+    }
+
+
+def _bridge_recently_synced() -> bool:
+    """True when the last sync finished within the debounce window."""
+    try:
+        data = json.loads((_BRIDGE_STATE_DIR / "status.json").read_text(encoding="utf-8"))
+        last = (data or {}).get("last_sync") or {}
+        finished = last.get("finished")
+        if not finished:
+            return False
+        import datetime as _dt
+        when = _dt.datetime.fromisoformat(str(finished))
+        now = _dt.datetime.now(when.tzinfo)
+        return (now - when).total_seconds() < _BRIDGE_MIN_INTERVAL_SECONDS
+    except Exception:
+        return False
+
+
+def _on_session_start(**kwargs: Any) -> None:
+    """Spawn one detached bridge sync at session start; never blocks the session."""
+    try:
+        if not _BRIDGE_AUTOSYNC:
+            return
+        script = _bridge_script()
+        if not script:
+            return
+        if _bridge_recently_synced():
+            return
+        argv = [sys.executable, script, "sync", "--quiet"]
+        vault_dir = getattr(_engine, "_vault_dir", None)
+        if vault_dir:
+            argv += ["--vault", str(vault_dir)]
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        logger.info("vault bridge: session-start sync spawned")
+    except Exception as exc:  # never break session start
+        logger.debug("vault bridge: session-start sync skipped: %s", exc)
 
 
 # ── Tool handlers ───────────────────────────────────────────────────────────
@@ -877,6 +970,14 @@ def register(ctx: Any) -> Dict[str, Any]:
         },
         handler=_handle_vault_standup,
     )
+
+    # Register the session-start hook that keeps the vault and the Hindsight
+    # bank in sync (detached subprocess; see tools/vault_hindsight_bridge.py).
+    try:
+        if hasattr(ctx, "register_hook"):
+            ctx.register_hook("on_session_start", _on_session_start)
+    except Exception as exc:
+        logger.debug("hermes-vault: on_session_start hook not registered: %s", exc)
 
     # Register slash command
     ctx.register_command(

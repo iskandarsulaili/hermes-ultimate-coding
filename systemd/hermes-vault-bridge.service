@@ -1,0 +1,10 @@
+[Unit]
+Description=Vault <-> Hindsight bridge sync (ingest vault notes, project memory, capture corrections)
+Documentation=file:///home/lot399/hermes-ultimate-coding/docs/VAULT_HINDSIGHT_BRIDGE_CHECKLIST.md
+After=hindsight-api.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.hermes/bin/vault_hindsight_bridge.py sync --quiet
+Nice=10
+TimeoutStartSec=600

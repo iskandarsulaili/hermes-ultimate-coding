@@ -734,6 +734,38 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 
 This eliminates the most common failure mode of AI coding agents: **silently shipping broken code**.
 
+## 🔗 Vault <-> Hindsight bridge (vault_hindsight_bridge.py)
+
+One memory, two views: the Obsidian vault (QMD collection) and the Hindsight bank
+`hermes` are kept in sync by `tools/vault_hindsight_bridge.py` (stdlib only, installed
+to `~/.hermes/bin/`).
+
+- Vault -> Hindsight: every eligible note is retained as document `vault:<note id>`
+  (re-retained only when its rendered content changed; removed notes delete their
+  document). Skipped: `.obsidian/`, `templates/`, `agent-memory/hindsight/`,
+  notes with `hindsight: off`, secret-looking names or content (`hindsight: force`
+  overrides), and notes over 256 KB.
+- Hindsight -> vault: generated notes under `<vault>/agent-memory/hindsight/`
+  (`index.md`, `recent.md`, `promotion-candidates.md`, `corrections.md`, `pages/`),
+  rewritten only when their body changes.
+- Corrections: editing a generated note is diffed on the next sync, retained in
+  Hindsight with `authority:user`, affected observations are invalidated, and the
+  note is regenerated; `corrections.md` lists it.
+- Hermes default memory (MEMORY.md / USER.md) is never written; `promotion-candidates.md`
+  only lists high-proof observations for a manual promotion.
+
+Wiring: `hermes-vault` plugin `on_session_start` hook spawns one detached sync, and the
+user timer `hermes-vault-bridge.timer` runs every 3 minutes (`systemd/`). `tools/survive.sh`
+section `[3d]` installs the script + units, enables the timer, runs a sync and checks
+freshness in `--check`.
+
+    /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py status
+    /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py sync --dry-run
+    /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py verify
+
+Unit tests: `python3 -m unittest tools.tests.test_vault_hindsight_bridge`.
+Checklist, proofs and benchmarks: `docs/VAULT_HINDSIGHT_BRIDGE_CHECKLIST.md`.
+
 ## 🔋 Iteration budget — 1,500 turns, enforced
 
 Hermes ships `agent.max_turns: 150` and a long task dies with

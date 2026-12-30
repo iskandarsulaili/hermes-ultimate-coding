@@ -13,5 +13,6 @@ provides_tools:
   - vault_reindex
   - vault_status
   - vault_standup
-provides_hooks: []
+provides_hooks:
+  - on_session_start
 provides_middleware: []
