@@ -407,6 +407,21 @@ except Exception:
 fi
 [[ $bridge_fail -ne 0 ]] && fails=$((fails+1))
 
+# ── 3e. Shared memory across agents (Hermes, Claude Code, Codex) ──────
+# Registers the shared-memory MCP server in Claude Code and Codex, the three Claude
+# Code hooks and ~/.codex/AGENTS.md. Idempotent: it only adds what is missing.
+SHARED_MEMORY_INSTALL="$SELF_DIR/../shared-memory/install.sh"
+if [ -f "$SHARED_MEMORY_INSTALL" ]; then
+    if bash "$SHARED_MEMORY_INSTALL" >/dev/null 2>&1; then
+        say "  ok      shared-memory MCP server installed (Claude Code, Codex)"
+    else
+        say "  ! shared-memory install.sh reported a problem"
+        fails=$((fails+1))
+    fi
+else
+    say "  -       no shared-memory/install.sh (skipped)"
+fi
+
 # ── 4. Services enabled for boot ──────────────────────────────────────
 # `searxng` ships as a USER unit (it runs as this user next to the plugins that
 # call it). A plain `systemctl enable` resolves against the SYSTEM manager, which

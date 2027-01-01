@@ -788,6 +788,30 @@ timer, runs a sync and checks freshness in `--check`. Checklist and proofs:
     /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py verify
 
 Unit tests: `python3 -m unittest tools.tests.test_vault_hindsight_bridge`.
+
+## 🔗 Shared memory across Hermes, Claude Code and Codex (`shared-memory/`)
+
+One memory store, three agents: the `shared-memory` MCP server (stdio, Python) wraps the
+same Obsidian vault (it imports `obsidian-hindsight`'s `vault_layer.py`) and the Hindsight
+bank `hermes`, and is registered in Claude Code and Codex while Hermes keeps its provider.
+
+    bash shared-memory/install.sh      # idempotent: MCP entries, Claude hooks, ~/.codex/AGENTS.md
+    tests: python -m unittest discover -s shared-memory/tests
+
+- Tools: `memory_recall(query, scope)`, `note_search`, `note_get`, `note_write`,
+  `memory_retain`, `memory_status`.
+- Every write carries `source:<agent>` (Hindsight: `src:<agent>`) and `scope:global` or
+  `scope:project:<name>`; reads filter to global plus the requested project. Authority
+  order (stated in every injected block): human-edited vault note > retained fact > agent
+  inference; disagreements are recorded as corrections.
+- Claude Code: MCP entry `shared-memory` (user scope) plus hooks in `~/.claude/settings.json`:
+  SessionStart (authority + vault map), UserPromptSubmit (top recall for the prompt),
+  SessionEnd (retain the last exchange as `src:claude`, scope `project:<cwd>`).
+- Codex: MCP entry in `~/.codex/config.toml` plus `~/.codex/AGENTS.md` (when to recall, how
+  to store, scope rules). Codex has no hooks, so AGENTS.md is the instruction surface.
+- `install-ultimate.sh` Step 5d and `tools/survive.sh` section 3e call the installer.
+- Hindsight down or out of GPU memory: the vault half still answers and the result says
+  `degraded: hindsight: ...`.
 Checklist, proofs and benchmarks: `docs/VAULT_HINDSIGHT_BRIDGE_CHECKLIST.md`.
 
 ## 🔋 Iteration budget — 1,500 turns, enforced

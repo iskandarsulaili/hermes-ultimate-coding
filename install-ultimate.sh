@@ -185,6 +185,15 @@ if command -v hermes >/dev/null 2>&1; then
     fi
 fi
 
+# ── Step 5d: Shared memory across Hermes, Claude Code and Codex ──────
+# The shared-memory MCP server (obsidian-hindsight vault code + Hindsight client) is
+# registered in Claude Code and Codex, with three Claude Code hooks and a Codex
+# AGENTS.md block. Idempotent; safe when claude or codex is not installed.
+if [ -f "$REPO_DIR/shared-memory/install.sh" ]; then
+    info "Installing the shared-memory MCP server for Claude Code and Codex..."
+    bash "$REPO_DIR/shared-memory/install.sh" 2>&1 | sed 's/^/  /' || warn "  ! shared-memory install reported a problem"
+fi
+
 
 # ── Step 6: Patch semble file_walker for PermissionError handling ──
 info "Patching semble file_walker to handle PermissionError..."

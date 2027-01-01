@@ -597,3 +597,41 @@ pending in the working tree are captured by the next snapshot.
    obsidian-hindsight installed and available. Bridge unit tests 13 pass (unittest, system
    python); plugin tests 50 pass; bridge copy in ~/.hermes/bin identical to tools/;
    bridge and vault-index timers enabled.
+
+## 18. Shared memory across Hermes, Claude Code and Codex (2027-01-02, built and live-verified)
+
+Built `shared-memory/` (an MCP stdio server) so all three agents read and write the same
+vault and Hindsight bank while each keeps its own native rules.
+
+1. Server: `shared-memory/shared_memory_mcp.py` (launcher `launch.sh <agent>` on the Hermes
+   runtime python). Tools: memory_recall, note_search, note_get, note_write, memory_retain,
+   memory_status. It imports the installed `obsidian-hindsight/vault_layer.py` (one vault
+   implementation) and the Hindsight client (retain async, same mode as the provider), and
+   reports Hindsight failures as `degraded` instead of failing the call.
+2. Data rules implemented: every write tagged `source:<agent>` + `scope:global|project:<n>`
+   (Hindsight `src:<agent>` + `scope:`); reads filter to global + requested project; the
+   authority order sentence is returned in every recall and injected block.
+3. Claude Code 2.1.358: `claude mcp add --scope user shared-memory -- bash .../launch.sh claude`
+   (shows in `claude mcp list`); hooks written to ~/.claude/settings.json (SessionStart,
+   UserPromptSubmit, SessionEnd) through `shared-memory/hook.sh <event>`, tested with real
+   stdin payloads (valid hookSpecificOutput JSON, clean stderr; slash/tiny prompts silent).
+4. Codex 0.171.0: `codex mcp add shared-memory -- bash .../launch.sh codex` (config.toml
+   `[mcp_servers.shared-memory]`, `codex mcp list` enabled); ~/.codex/AGENTS.md written
+   with the shared-memory rules.
+5. Live round trip through the real MCP processes: claude wrote `notes/claude/shared-memory-
+   roundtrip-probe.md`; codex recall found it; hermes recall found it plus codex's retained
+   fact (tags `src:codex, scope:global`) and the bridge-ingested copy (`source:vault`,
+   `vault-tag:source:claude`); codex retained an async Hindsight fact (operation id
+   79a103de...) that hermes and claude both recalled with `src:codex`. Scope isolation:
+   codex project note (`scope:project:hermes-ultimate-coding`) invisible to claude in
+   `project:other-project`, visible in the matching project. SessionEnd hook queued a
+   retain (`src:claude, scope:project:hermes-ultimate-coding, hook:session-end`).
+6. Probe notes removed after the test; documentation note `work/active/shared-memory-across-
+   agents-hermes-claude-code-codex.md` written; bridge tracked 15/15 notes, 0 errors.
+7. Limits at verification time: a full Claude Code model turn and a Codex model turn could
+   not be run (Claude weekly limit resets 13:00 +08; Codex usage limit resets Jan 23), so
+   those two were proven via the MCP protocol (JSON-RPC as each agent), their registered
+   config and the hook payloads, not via a model turn.
+8. Installer wiring: `shared-memory/install.sh` (idempotent) called from install-ultimate.sh
+   Step 5d and tools/survive.sh section 3e (`survive.sh --check` prints "shared-memory MCP
+   server installed"). 6 unit tests in shared-memory/tests pass; bridge 13; plugin 50.
