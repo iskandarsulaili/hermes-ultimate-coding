@@ -462,3 +462,8 @@ Tests: 43 unit tests pass.
    chat-turn agent; the control-socket reload-plugins reloads the plugin package, not the
    memory-provider module copy. A service restart was scheduled after this turn's reply.
 6. 46 unit tests pass.
+7. Hindsight had 11 failed retain/batch_retain/consolidation operations from the 19:23-19:32
+   +08 window on 2027-01-01 (the LLM usage-limit window). All were retried through
+   POST /v1/default/banks/hermes/operations/{id}/retry (10 accepted, 1 already retrying):
+   failed operations went 11 -> 0, nodes 10,694 -> 10,705, pending 1. The 11 session
+   documents are back in the graph.
