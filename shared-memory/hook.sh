@@ -3,6 +3,6 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-PY="$(bash "$ROOT/tools/hermes-runtime-python.sh" </dev/null 2>/dev/null || true)"
+PY="$(bash "$HERE/_resolve_python.sh" </dev/null 2>/dev/null || true)"
 [ -n "$PY" ] || PY="python3"
 exec "$PY" "$HERE/claude_code_hooks.py" "$@"

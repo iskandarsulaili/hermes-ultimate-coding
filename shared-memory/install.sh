@@ -23,9 +23,15 @@ d = json.load(open(p)) if os.path.exists(p) else {}
 hooks = d.get("hooks") if isinstance(d.get("hooks"), dict) else {}
 def cmd(sub):
     return {"type": "command", "command": f"bash {hook_sh} {sub}", "timeout": 20}
-hooks["SessionStart"] = [{"hooks": [cmd("session-start")]}]
-hooks["UserPromptSubmit"] = [{"hooks": [cmd("user-prompt-submit")]}]
-hooks["SessionEnd"] = [{"hooks": [cmd("session-end")]}]
+def ours(group, sub):
+    # keep any hooks the user added (other scripts stay in the same event's list)
+    entries = [e for e in (group if isinstance(group, list) else [])
+               if not any(hook_sh in str(h.get("command", "")) and sub in str(h.get("command", ""))
+                          for h in (e.get("hooks") or []) if isinstance(e, dict))]
+    return entries + [{"hooks": [cmd(sub)]}]
+hooks["SessionStart"] = ours(hooks.get("SessionStart"), "session-start")
+hooks["UserPromptSubmit"] = ours(hooks.get("UserPromptSubmit"), "user-prompt-submit")
+hooks["SessionEnd"] = ours(hooks.get("SessionEnd"), "session-end")
 d["hooks"] = hooks
 with open(p, "w", encoding="utf-8") as f:
     json.dump(d, f, indent=2, ensure_ascii=False); f.write("\n")

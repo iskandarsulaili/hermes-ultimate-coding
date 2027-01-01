@@ -96,6 +96,17 @@ class SharedMemoryTest(unittest.TestCase):
         self.assertIn("error", sm.call_tool(self.mem, "no_such_tool", {}))
         self.assertIn("error", sm.call_tool(self.mem, "memory_recall", "not-a-dict"))
 
+    def test_hook_recall_uses_short_timeout_and_hides_degraded_noise(self) -> None:
+        mem = hooks._memory()
+        try:
+            self.assertEqual(mem.hindsight.timeout, 3.0)
+        finally:
+            sm.close_hindsight(mem)
+        text = hooks._format_recall({"vault": [{"path": "a.md", "excerpt": "x"}], "hindsight": [],
+                                      "degraded": ["hindsight: down"]})
+        self.assertIn("vault a.md", text)
+        self.assertNotIn("degraded", text)
+
     def test_hooks_emit_valid_specific_output(self) -> None:
         import io
         from contextlib import redirect_stdout

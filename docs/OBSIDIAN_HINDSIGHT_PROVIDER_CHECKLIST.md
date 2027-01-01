@@ -635,3 +635,23 @@ vault and Hindsight bank while each keeps its own native rules.
 8. Installer wiring: `shared-memory/install.sh` (idempotent) called from install-ultimate.sh
    Step 5d and tools/survive.sh section 3e (`survive.sh --check` prints "shared-memory MCP
    server installed"). 6 unit tests in shared-memory/tests pass; bridge 13; plugin 50.
+
+## 19. Adversarial sweep on shared-memory (2027-01-02, hook latency, hook timeout, merged hooks)
+
+1. Hook latency: both launchers resolved the runtime python through
+   tools/hermes-runtime-python.sh, which sources claude-code/launch.sh (~5 s): measured
+   session-start 5.4 s, per-prompt hook 8.0-9.0 s. Replaced with
+   shared-memory/_resolve_python.sh (cached path in ~/.hermes/state/shared-memory-python.txt,
+   else the same facts.json read the resolver falls back to, else the full resolver):
+   resolver 0.04 s, session-start 0.12 s, per-prompt hook 1.0-4.1 s (Hindsight recall itself
+   measures 0.9 s warm, 2.4 s cold).
+2. Prompt-hook bound: hooks build SharedMemory(hindsight_timeout=3.0) so a slow or
+   GPU-starved Hindsight daemon cannot hold a user turn (the vault half answers at once);
+   a degraded Hindsight line is no longer injected into prompt context (it would repeat on
+   every prompt), memory_status still reports it.
+3. install.sh now merges the three hook events: entries added by the user stay in the list,
+   only our hook.sh entries are replaced (idempotent).
+4. During the edit an aborted patch left launch.sh empty; restored and re-verified:
+   launch.sh codex memory_status returns 15 notes, hindsight ok.
+5. Tests: 7 in shared-memory/tests (hook timeout 3.0, degraded lines hidden from prompt
+   context); plugin 50; bridge 13. PACK COMPLETE, survive --check ok.

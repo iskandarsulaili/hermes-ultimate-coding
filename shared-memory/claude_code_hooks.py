@@ -48,19 +48,25 @@ def _vault_map(mem: SharedMemory, limit: int = 20) -> str:
 
 
 def _format_recall(res: Dict[str, Any], budget: int = 1800) -> str:
+    # A degraded Hindsight line would be injected on every prompt while the daemon is down:
+    # keep prompt context to real hits (memory_status still reports degraded honestly).
     lines = []
     for h in res.get("vault", []):
         lines.append(f"vault {h.get('path')}: {(h.get('excerpt') or '').strip()[:220]}")
     for h in res.get("hindsight", []):
         lines.append(f"hindsight ({h.get('occurred', '')[:10]}): {h.get('text', '')[:300]}")
-    for d in res.get("degraded", []):
-        lines.append(f"degraded: {d}")
     text = "\n".join(lines)
     return text[:budget]
 
 
+def _memory(agent: str = "claude") -> SharedMemory:
+    # A short Hindsight timeout: a prompt hook runs before every user turn, so a slow or
+    # GPU-starved daemon must not hold the turn; the vault half still answers at once.
+    return SharedMemory(agent, hindsight_timeout=3.0)
+
+
 def session_start(data: Dict[str, Any]) -> None:
-    mem = SharedMemory("claude")
+    mem = _memory()
     try:
         _session_start(mem, data)
     finally:
@@ -82,7 +88,7 @@ def user_prompt_submit(data: Dict[str, Any]) -> None:
     prompt = str(data.get("prompt") or "").strip()
     if len(prompt) < 8 or prompt.startswith("/"):
         return
-    mem = SharedMemory("claude")
+    mem = _memory()
     try:
         scope = "project:" + _project(data)
         res = mem.memory_recall(prompt, scope, limit=3)
@@ -132,7 +138,7 @@ def session_end(data: Dict[str, Any]) -> None:
     tail = _transcript_tail(str(data.get("transcript_path") or ""))
     if not tail["user"] and not tail["assistant"]:
         return
-    mem = SharedMemory("claude")
+    mem = _memory()
     try:
         project = _project(data)
         scope = "project:" + project

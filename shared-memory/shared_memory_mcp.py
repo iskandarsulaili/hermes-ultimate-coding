@@ -166,11 +166,11 @@ class HindsightHalf:
 
 class SharedMemory:
     def __init__(self, agent: str = "unknown", hindsight_url: str = DEFAULT_HINDSIGHT_URL,
-                 bank: str = DEFAULT_BANK):
+                 bank: str = DEFAULT_BANK, hindsight_timeout: float = 8.0):
         self.agent = (agent or "unknown").strip().lower() or "unknown"
         self.vl = load_vault_layer()
         self.vault = self.vl.VaultLayer()
-        self.hindsight = HindsightHalf(hindsight_url, bank)
+        self.hindsight = HindsightHalf(hindsight_url, bank, timeout=hindsight_timeout)
 
     # -- helpers ---------------------------------------------------------------
     def allowed_scopes(self, scope: str = "global", project: str = "", cwd: Optional[str] = None) -> Set[str]:
