@@ -119,6 +119,8 @@ class ProviderTest(unittest.TestCase):
         self.provider.initialize("sess-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
 
     def tearDown(self) -> None:
+        for k in ("HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
+            os.environ.pop(k, None)
         self._tmp.cleanup()
 
     def test_name_and_availability(self) -> None:
@@ -240,6 +242,8 @@ class VaultOnlyTest(unittest.TestCase):
         self.provider.initialize("solo-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
 
     def tearDown(self) -> None:
+        for k in ("HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
+            os.environ.pop(k, None)
         self._tmp.cleanup()
 
     def test_vault_only_lifecycle(self) -> None:
@@ -305,7 +309,8 @@ class ProviderHardeningTest(unittest.TestCase):
         self.provider.initialize("slow-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
 
     def tearDown(self) -> None:
-        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE"):
+        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE",
+                  "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
             os.environ.pop(k, None)
         self._tmp.cleanup()
 
@@ -356,6 +361,82 @@ class ProviderHardeningTest(unittest.TestCase):
         bsd = Path(oh.BRIDGE_STATE_DIR).expanduser()
         if bsd.exists():
             self.assertIn(str(bsd), paths)
+
+
+class PluginEntryTest(unittest.TestCase):
+    def test_register_registers_provider_and_vault_command(self) -> None:
+        registered = {}
+
+        class Ctx:
+            def register_memory_provider(self, provider):
+                registered["provider"] = provider
+
+            def register_command(self, *, name, description, handler):
+                registered["command"] = (name, handler)
+
+        os.environ["OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"] = "0"
+        oh.register(Ctx())
+        self.assertIsInstance(registered["provider"], oh.ObsidianHindsightProvider)
+        self.assertEqual(registered["command"][0], "vault")
+        self.assertTrue(callable(registered["command"][1]))
+
+    def test_vault_command_never_raises_and_help_lists_verbs(self) -> None:
+        os.environ["OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"] = "0"
+        self.assertIn("/vault search", oh._cmd_vault(""))
+        self.assertIn("unknown vault command", oh._cmd_vault("bogus-verb"))
+        self.assertIsInstance(oh._cmd_vault("search"), str)
+        self.assertEqual(oh._cmd_vault("search zzznomatchzzzqwerty"), "No notes matched.")
+
+
+class PrefetchEdgesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.vault = Path(self._tmp.name)
+        (self.vault / "brain").mkdir()
+        (self.vault / "brain" / "Payments.md").write_text(
+            "# Payments\n\nDuitNow QR payments decision for myMOE.\n", encoding="utf-8"
+        )
+        os.environ["OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"] = "0"
+        os.environ["HERMES_VAULT_DIR"] = str(self.vault)
+        os.environ["OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT"] = "0.5"
+        os.environ["OBSIDIAN_HINDSIGHT_LOCK_FILE"] = str(self.vault / ".lock" / "write.lock")
+        self.inner = SlowInner(delay=0.8)
+        self.provider = oh.ObsidianHindsightProvider()
+        self.provider._inner = self.inner
+        self.provider._inner_attempted = True
+        self.provider.initialize("edge-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
+
+    def tearDown(self) -> None:
+        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE",
+                  "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
+            os.environ.pop(k, None)
+        self._tmp.cleanup()
+
+    def test_prefetch_none_query_is_safe(self) -> None:
+        self.inner.delay = 0.05
+        out = self.provider.prefetch(None, session_id="edge-1")
+        self.assertIn("slow fact", out)
+        self.inner.delay = 0.8
+        self.assertIsInstance(self.provider.prefetch(None, session_id="edge-1"), str)
+
+    def test_concurrent_prefetch_never_starts_two_inner_calls(self) -> None:
+        import threading
+
+        threads = [threading.Thread(target=self.provider.prefetch, args=("payments duitnow",), kwargs={"session_id": "edge-1"}) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        pref = [c for c in self.inner.calls if c[0] == "prefetch"]
+        queues = [c for c in self.inner.calls if c[0] == "queue_prefetch"]
+        self.assertEqual(len(pref), 1)
+        self.assertGreaterEqual(len(queues), 1)
+
+    def test_multi_get_capped_at_ten(self) -> None:
+        titles = [f"notes/missing-{i}.md" for i in range(14)]
+        res = json.loads(self.provider.handle_tool_call("vault_multi_get", {"titles": titles}))
+        self.assertEqual(len(res.get("notes", {})), 10)
+        self.assertEqual(res.get("skipped"), 4)
 
 
 if __name__ == "__main__":

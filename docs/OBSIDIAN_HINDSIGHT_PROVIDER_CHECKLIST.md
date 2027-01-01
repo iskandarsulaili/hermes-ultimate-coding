@@ -322,3 +322,51 @@ inner Hindsight provider, cross-process behaviour, concurrency, docs and skill d
    identical to the repo.
 
 Tests: 37 unit tests pass.
+
+## 9. Adversarial sweep round 3 (2027-01-01, durability + hook parity + edges)
+
+New ground: the real Hermes hook call signatures, the box's own backup/versioning,
+test isolation, and tool input edges. Found and fixed:
+
+1. Inner-prefetch claim race (in the round-2 fix): the worker thread was created under
+   the lock but started after releasing it; a thread that is created but not started
+   reports is_alive() False, so a second concurrent caller could claim and start a
+   second inner call. Now the thread is started inside the lock. Test: 6 concurrent
+   prefetch calls against a 0.8 s fake inner -> exactly one inner prefetch, the rest
+   queue_prefetch; stable across 3 runs.
+2. prefetch(query=None): query is now coerced to str at entry so an empty prompt never
+   reaches the inner provider as None. Test covers None with fast and slow inner.
+3. vault_multi_get had no bound: 10 titles max per call now (default 32 KB body cap
+   each), skipped count returned. Test: 14 titles -> 10 notes + skipped 4.
+4. Test isolation: the provider test classes leaked HERMES_VAULT_DIR and
+   OBSIDIAN_HINDSIGHT_BRIDGE_SYNC into later tests (a command test then read the real
+   vault). tearDown now restores both. 42 unit tests, stable over 3 runs.
+5. Hook signature parity checked against every core call site (memory_manager,
+   turn_context): on_turn_start(turn_number, message, **kwargs incl model/author_id/
+   author_name/author_is_bot/previous_message), on_session_switch(parent_session_id,
+   reset, **kwargs), on_pre_compress(messages, **kwargs), on_memory_write(action,
+   target, content, metadata=), on_delegation(task, result, child_session_id=,
+   **kwargs), on_session_end(messages), prefetch/queue_prefetch(query, session_id=),
+   register_memory_provider + register_command. All match; on_turn_start forwards
+   **kwargs and compares hooks against MemoryProvider.on_turn_start so base no-ops
+   are skipped like the inner does.
+6. Plugin entry + /vault command covered by tests: register(ctx) registers the
+   provider and the vault command; _cmd_vault help/unknown/empty-search never raise.
+7. Backup coverage (box_backup.sh daily tar): the vault (hermes-vault.tgz), the
+   Hindsight embedded PG dump (5435-hindsight.dump) and ~/.hindsight were already
+   archived, but ~/.hermes/state/vault-hindsight-bridge (ledger, shadow copies,
+   status; 52 KB) was not. Added to hermes-and-ssh.tgz; verified the tar command
+   packs 9 entries from that path with exit 0. Weekly git bundles cover every
+   ~/*/ repo (hermes-ultimate-coding, vault), so the plugin source is recoverable.
+8. Vault snapshots verified live: hermes-vault-index.sh commits every change
+   (git add -A) every 15 min; snapshots at 20:05, 20:51, 21:06, 21:21 include the new
+   note and note edits; git snapshot of the generated tree is separate.
+9. Runtime check after the 21:06 reload: gateway PID 1382769 started 21:06:35, after
+   the 21:04:29 plugin install and the 21:05:29 commit 67ada77, so the running process
+   carries post_setup + read_only_tool_names; sessions at 21:22 and 21:23 log
+   obsidian-hindsight initialized and activated.
+10. Huge-query cost measured on the real vault: a 68,800-char query recalls in 9 ms
+    (normal query 2 ms); the vault block itself is capped at 3 notes
+    x 480 chars so no query can grow the injected context.
+
+Tests: 42 unit tests pass (3 consecutive runs).

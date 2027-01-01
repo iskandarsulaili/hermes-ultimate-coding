@@ -53,6 +53,7 @@ def _env_float(name: str, default: float) -> float:
         return default
 _GEN_REL = "agent-memory/hindsight"
 _MAX_PROMPT_NOTES = 40
+_MAX_MULTI_GET = 10
 
 # ── tool schemas ────────────────────────────────────────────────────────────
 
@@ -95,7 +96,7 @@ VAULT_GET_SCHEMA: Dict[str, Any] = {
 
 VAULT_MULTI_GET_SCHEMA: Dict[str, Any] = {
     "name": "vault_multi_get",
-    "description": "Read several Obsidian vault notes in one call by title, filename or path.",
+    "description": "Read several Obsidian vault notes in one call (at most 10 per call) by title, filename or path.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -384,14 +385,6 @@ class ObsidianHindsightProvider(MemoryProvider):
             return "", False
         timeout = _env_float("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", 4.0)
         timeout = max(0.5, min(timeout, 6.0))
-        with self._lock:
-            prev = self._inner_prefetch_thread
-        if prev is not None and prev.is_alive():
-            try:
-                inner.queue_prefetch(query, session_id=session_id)
-            except Exception:  # noqa: BLE001
-                pass
-            return "", False
         box: Dict[str, Any] = {}
 
         def _run() -> None:
@@ -400,10 +393,25 @@ class ObsidianHindsightProvider(MemoryProvider):
             except Exception as exc:  # noqa: BLE001
                 box["error"] = exc
 
-        thread = threading.Thread(target=_run, name="obsidian-hindsight-inner-prefetch", daemon=True)
+        # Check-and-claim under the lock so two concurrent callers never start two inner calls.
+        # The thread is started inside the lock: a thread that is created but not yet started
+        # reports is_alive() False, so starting it outside would let a second caller claim too.
         with self._lock:
-            self._inner_prefetch_thread = thread
-        thread.start()
+            prev = self._inner_prefetch_thread
+            if prev is not None and prev.is_alive():
+                busy = True
+                thread = None
+            else:
+                busy = False
+                thread = threading.Thread(target=_run, name="obsidian-hindsight-inner-prefetch", daemon=True)
+                self._inner_prefetch_thread = thread
+                thread.start()
+        if busy:
+            try:
+                inner.queue_prefetch(query, session_id=session_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return "", False
         thread.join(timeout)
         if thread.is_alive():
             self._warn_once(
@@ -417,6 +425,7 @@ class ObsidianHindsightProvider(MemoryProvider):
         return str(box.get("text") or ""), True
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
+        query = "" if query is None else str(query)
         if session_id:
             self._session_id = str(session_id).strip()
         vault_block = self._vault_recall_block(query)
@@ -556,7 +565,14 @@ class ObsidianHindsightProvider(MemoryProvider):
                 titles = args.get("titles") or []
                 if isinstance(titles, str):
                     titles = [titles]
-                return json.dumps(self._vault.multi_get([str(t) for t in titles]), ensure_ascii=False)
+                clean = [str(t) for t in titles if str(t or "").strip()]
+                skipped = max(0, len(clean) - _MAX_MULTI_GET)
+                clean = clean[:_MAX_MULTI_GET]
+                out = self._vault.multi_get(clean)
+                if skipped:
+                    out["skipped"] = skipped
+                    out["note"] = f"only the first {_MAX_MULTI_GET} titles were read; call again for the rest"
+                return json.dumps(out, ensure_ascii=False)
             if tool_name == "vault_write":
                 result = self._vault.write_note(
                     str(args.get("title") or ""),
