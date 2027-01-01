@@ -370,3 +370,33 @@ test isolation, and tool input edges. Found and fixed:
     x 480 chars so no query can grow the injected context.
 
 Tests: 42 unit tests pass (3 consecutive runs).
+
+## 10. Adversarial sweep round 4 (2027-01-02, fresh-install path, scale, empty vault, data edges)
+
+1. vault_write size loophole: a note larger than the scanner limit (256 KB) was written,
+   then invisible to scan/recall/search and impossible to rewrite. write_note now refuses
+   any note whose bytes would exceed max_note_bytes (append crossing the limit refused,
+   original kept). Test added.
+2. Fresh-machine install gap: install-ultimate.sh copied and enabled plugins but never
+   installed the `hindsight` engine or selected the memory provider, so a new machine
+   would run obsidian-hindsight vault-only. Added Step 5c: installs the catalog `hindsight`
+   provider non-interactively when its directory is missing, sets memory.provider to
+   obsidian-hindsight when unset or still `hindsight`, leaves any other provider choice
+   alone. README documents the three commands.
+3. Scale and edge checks on synthetic vaults: 2,000 notes -> recall 0.177 s cold, 0.046 s
+   cached, search 0.038 s; empty vault -> recall [], search [], standup "Vault is empty.";
+   invalid UTF-8 with CRLF frontmatter -> note scanned with title intact.
+4. Live checks: gateway PID 1433720 started 21:30:06 (after 2e7105c); sessions at 03:27
+   and 05:57 log obsidian-hindsight registered (13 tools), initialized, activated; bridge
+   syncs 0.13 s ok; errors.log carries only Hindsight's own "server retain visibility
+   timed out after 10.0s" warnings (inner prefetch wait; our 4 s bound keeps vault recall
+   intact) and no obsidian-hindsight warnings or errors.
+5. Environment facts: rebuilt env 2b2a6a56 has hindsight_client and hindsight_embed 1.4.1
+   and no pytest (the dev dependency group is not installed by the package manager);
+   ~/.hermes/profiles is empty (single profile); hermes plugins validate passed;
+   hermes config check clean (the `vault` toolset entry in platform_toolsets is still a
+   known toolset name and inert while hermes-vault is disabled).
+6. Hindsight retain still flows through the provider: this session's memory context
+   contains facts extracted from turns made today.
+
+Tests: 43 unit tests pass.

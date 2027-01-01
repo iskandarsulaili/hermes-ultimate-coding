@@ -771,6 +771,14 @@ class VaultLayer:
                 created = True
                 origin = "agent"
             text = "\n".join(fm_lines) + "\n" + body.rstrip("\n") + "\n"
+            size = len(text.encode("utf-8"))
+            if size > self.max_note_bytes:
+                # A note over the scanner limit would be invisible to recall/search and could
+                # not be rewritten later; refuse it now instead of writing a note nobody reads.
+                return {"error": (
+                    f"note would be {size} bytes, above the {self.max_note_bytes} byte vault limit "
+                    f"({MAX_NOTE_BYTES // 1024} KB default); split it into smaller notes"
+                )}
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 fd, tmp_name = tempfile.mkstemp(prefix=".note-", suffix=".tmp", dir=str(target.parent))

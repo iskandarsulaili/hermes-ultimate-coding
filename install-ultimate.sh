@@ -151,6 +151,28 @@ else
     warn "  no tools/enable-pack-plugins.sh — enable plugins manually: hermes plugins enable <name>"
 fi
 
+# ── Step 5c: Obsidian + Hindsight memory provider ────────────────────
+# obsidian-hindsight (a memory provider, not a task plugin) composes the catalog
+# `hindsight` provider with the Obsidian vault. A fresh machine needs the engine
+# installed and memory.provider pointed at obsidian-hindsight; an existing choice
+# of another memory provider is left alone.
+if command -v hermes >/dev/null 2>&1; then
+    if [ ! -d "$HOME/.hermes/plugins/hindsight" ]; then
+        info "Installing the hindsight memory provider (engine for obsidian-hindsight)..."
+        hermes plugins install hindsight --yes-deps --enable 2>&1 | sed 's/^/  /' || warn "  ! hindsight provider install failed (obsidian-hindsight still runs vault-only)"
+    fi
+    CUR_PROVIDER="$(hermes config get memory.provider 2>/dev/null | tail -1 | tr -d '[:space:]')"
+    if [ -z "$CUR_PROVIDER" ] || [ "$CUR_PROVIDER" = "hindsight" ]; then
+        if hermes config set memory.provider obsidian-hindsight >/dev/null 2>&1; then
+            info "  memory.provider = obsidian-hindsight (Hindsight engine + Obsidian vault; set HERMES_VAULT_DIR, default ~/vault)"
+        else
+            warn "  ! could not set memory.provider: run 'hermes config set memory.provider obsidian-hindsight'"
+        fi
+    else
+        info "  memory.provider is '$CUR_PROVIDER' — left unchanged"
+    fi
+fi
+
 
 # ── Step 6: Patch semble file_walker for PermissionError handling ──
 info "Patching semble file_walker to handle PermissionError..."

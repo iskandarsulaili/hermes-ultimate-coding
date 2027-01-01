@@ -736,6 +736,24 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 
 This eliminates the most common failure mode of AI coding agents: **silently shipping broken code**.
 
+## 🧠 Memory provider: Obsidian + Hindsight (`obsidian-hindsight`)
+
+The Obsidian vault is wired the same way Hindsight is: as the active Hermes memory
+provider (`memory.provider: obsidian-hindsight`, plugin `plugins/obsidian-hindsight/`),
+composing the catalog `hindsight` provider (engine) with the vault layer. Hermes allows
+one external memory provider at a time; this provider is that one slot and exposes both
+layers: system prompt block (Hindsight + vault map), per-turn vault recall plus Hindsight
+recall, 6 `hindsight_*` + 7 `vault_*` tools and the `/vault` command. The legacy
+`hermes-vault` task plugin is disabled and listed in `~/.hermes/state/pack-plugins-optout`.
+Checklist and proofs: `docs/OBSIDIAN_HINDSIGHT_PROVIDER_CHECKLIST.md`.
+
+Fresh machine (install-ultimate.sh Step 5c does the same):
+
+    hermes plugins install hindsight --yes-deps --enable     # engine (catalog memory provider)
+    hermes config set memory.provider obsidian-hindsight     # compose engine + vault
+    # vault root: HERMES_VAULT_DIR in ~/.hermes/.env (default ~/vault)
+    # env knobs: OBSIDIAN_HINDSIGHT_RECALL_*, _GET_CHARS, _INNER_PREFETCH_TIMEOUT, _LOCK_FILE
+
 ## 🔗 Vault <-> Hindsight bridge (vault_hindsight_bridge.py)
 
 One memory, two views: the Obsidian vault (QMD collection) and the Hindsight bank

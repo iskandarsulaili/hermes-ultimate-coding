@@ -221,6 +221,19 @@ class VaultLayerHardeningTest(unittest.TestCase):
         self.assertEqual(res3["origin"], "agent")
         self.assertNotIn("warning", res3)
 
+    def test_write_refuses_note_over_size_limit(self) -> None:
+        res = self.layer.write_note("Tiny Limit", "x" * 600, folder="notes")
+        self.assertTrue(res.get("ok"))
+        small = vl.VaultLayer(self.vault, max_note_bytes=400)
+        res2 = small.write_note("Too Big", "y" * 600, folder="notes")
+        self.assertIn("error", res2)
+        self.assertNotIn("notes/too-big.md", {n.path for n in self.layer.scan()})
+        # append that would cross the limit is refused too, original kept
+        before = (self.vault / res["path"]).read_text(encoding="utf-8")
+        res3 = small.write_note("Tiny Limit", "z" * 500, mode="append", path=res["path"])
+        self.assertIn("error", res3)
+        self.assertEqual((self.vault / res["path"]).read_text(encoding="utf-8"), before)
+
     def test_write_refuses_dot_path_segment(self) -> None:
         res = self.layer.write_note("Hidden", "x", path="notes/.hidden.md")
         self.assertIn("error", res)
