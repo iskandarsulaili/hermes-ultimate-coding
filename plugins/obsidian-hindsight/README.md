@@ -17,7 +17,7 @@ vault as a peer memory layer.
 | prefetch (before the turn) | Hindsight recall (delegated) | notes matching the message (fresh file scan, BM25) with excerpts |
 | sync_turn (after the turn) | auto-retain (delegated) | no per-turn write: the bridge projects Hindsight and ingests notes |
 | tools | `hindsight_*` (delegated) | `vault_search`, `vault_get`, `vault_multi_get`, `vault_write`, `vault_reindex`, `vault_status`, `vault_standup` |
-| bridge sync | — | detached `vault_hindsight_bridge.py sync` at session start, session end, after `vault_write` / `vault_reindex` (debounced) |
+| bridge sync | - | detached `vault_hindsight_bridge.py sync` at session start, session end, after `vault_write` / `vault_reindex` (debounced) |
 
 Authority order stated to the model: built-in MEMORY.md / USER.md rules first, then
 vault notes the user wrote or curated, then Hindsight's extracted observations.
@@ -56,8 +56,8 @@ delegates to). If it is missing or down, the provider runs vault-only and logs w
 
 ## Files
 
-* `__init__.py` — `ObsidianHindsightProvider` (MemoryProvider) + `/vault` command
-* `vault_layer.py` — scan, recall, read, write, status, standup, bridge helpers (stdlib)
-* `tests/` — unit tests (`python3 -m unittest discover -s tests`)
+* `__init__.py` - `ObsidianHindsightProvider` (MemoryProvider) + `/vault` command
+* `vault_layer.py` - scan, recall, read, write, status, standup, bridge helpers (stdlib)
+* `tests/` - unit tests (`python3 -m unittest discover -s tests`)
 
 Design notes and proofs: `~/hermes-ultimate-coding/docs/OBSIDIAN_HINDSIGHT_PROVIDER_CHECKLIST.md`.

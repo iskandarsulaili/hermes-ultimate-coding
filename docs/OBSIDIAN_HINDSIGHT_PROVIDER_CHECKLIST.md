@@ -46,11 +46,11 @@ it never reimplements Hindsight.
 | `prefetch(query)` | `inner.prefetch` (warmed recall, its own timeout) | fresh file scan + BM25 rank, top 3 notes (configurable), 480-char excerpts, injected first |
 | `recall_status` | inner count | combined label `Hindsight + Obsidian`, count = inner + vault hits; `Obsidian` when Hindsight is silent |
 | `sync_turn` | `inner.sync_turn` (auto-retain, batching, async ops) | no per-turn write: the bridge ingests notes and projects Hindsight, deliberate notes come from `vault_write` |
-| `on_memory_write` | `inner.on_memory_write` (mirror built-in memory) | — |
+| `on_memory_write` | `inner.on_memory_write` (mirror built-in memory) | - |
 | `on_session_switch` / `on_pre_compress` / `on_turn_start` / `on_delegation` / `on_session_end` / `shutdown` | forwarded where the inner provider implements them; checkpoint API version mirrored (`2`) | `on_session_end` spawns a bridge sync so the session's memories project into the vault promptly |
 | `initialize` | `inner.initialize(session_id, **kwargs)` | bridge sync spawn (detached, debounced 20 s) |
 | tools | `hindsight_retain`, `hindsight_recall`, `hindsight_reflect`, `hindsight_search_pages`, `hindsight_read_page`, `hindsight_list_pages` (delegated) | `vault_search`, `vault_get`, `vault_multi_get`, `vault_write`, `vault_reindex`, `vault_status`, `vault_standup` + `/vault` slash command |
-| bridge | — | `~/.hermes/bin/vault_hindsight_bridge.py sync --quiet` at session start, session end, after `vault_write` / `vault_reindex` (debounce via `status.json` last sync) |
+| bridge | - | `~/.hermes/bin/vault_hindsight_bridge.py sync --quiet` at session start, session end, after `vault_write` / `vault_reindex` (debounce via `status.json` last sync) |
 
 Failure isolation: if the Hindsight plugin is missing or the daemon is down the
 provider runs vault-only (vault map, vault recall, vault tools still work,
@@ -89,7 +89,7 @@ works. Neither side raises into the agent loop.
       Files: `__init__.py`, `vault_layer.py`, `plugin.yaml`, `README.md`, `tests/`.
 - [x] `memory.provider: obsidian-hindsight` (`hermes config set`, comment-preserving;
       backup `~/.hermes/config.yaml.bak-before-obsidian-hindsight-20270101-194503`).
-- [x] `hermes plugins disable hermes-vault` — the legacy QMD task plugin is no
+- [x] `hermes plugins disable hermes-vault` - the legacy QMD task plugin is no
       longer the Obsidian integration (it had registered 6 `vault_*` tools as
       registry tools the model had to choose to call). Hermes also removed
       `vault` from `platform_toolsets` for cli/discord.
@@ -105,7 +105,7 @@ works. Neither side raises into the agent loop.
       (one informational warning: `plugins.memory` is a private core import per
       catalog rule 9; it is the sanctioned loader seam the agent itself uses).
 - [x] Pack completeness gate: `bash tools/verify-pack-completeness.sh --quiet`
-      → `PACK COMPLETE — 21 plugins, 183 declared tools, all checks passed`
+      → `PACK COMPLETE - 21 plugins, 183 declared tools, all checks passed`
       (`tools/sync_plugin_capabilities.py --only obsidian-hindsight` wrote the
       empty `provides_*` lists; a memory provider registers no general tools,
       its tools come from the `MemoryProvider` instance).
@@ -140,7 +140,7 @@ Real Hermes MemoryManager path (runtime python, real config + real daemon):
       vault_search, vault_get, vault_multi_get, vault_write, vault_reindex,
       vault_status, vault_standup
     prefetch: 0.93s chars=24441 vault=True hindsight=True
-    recall indicator: 💭 Hindsight + Obsidian — recalled 132 memories
+    recall indicator: 💭 Hindsight + Obsidian - recalled 132 memories
     handle_tool_call vault_search("hindsight bridge") -> 3 hits, first
       work/active/Vault Hindsight Bridge.md
 

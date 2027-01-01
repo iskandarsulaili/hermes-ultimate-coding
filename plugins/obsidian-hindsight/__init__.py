@@ -1,4 +1,4 @@
-"""obsidian-hindsight — one Hermes memory provider over Hindsight + the Obsidian vault.
+"""obsidian-hindsight - one Hermes memory provider over Hindsight + the Obsidian vault.
 
 Hindsight is the automatic working memory (facts extracted from every turn, recalled
 before every turn). The Obsidian vault is the deliberate memory the user curates.
@@ -334,7 +334,7 @@ class ObsidianHindsightProvider(MemoryProvider):
             shown = notes_sorted[:_MAX_PROMPT_NOTES]
             lines.append(f"Authored notes ({len(notes)}):")
             for n in shown:
-                label = f"{n.path} — {n.title}" if n.title and Path(n.path).stem.lower() != n.title.lower() else n.path
+                label = f"{n.path} - {n.title}" if n.title and Path(n.path).stem.lower() != n.title.lower() else n.path
                 if n.updated:
                     label += f" (updated {n.updated})"
                 lines.append(f"- {label}")
@@ -384,7 +384,7 @@ class ObsidianHindsightProvider(MemoryProvider):
             excerpt = (hit.get("excerpt") or "").strip()
             head = f"- {path}"
             if title and Path(path).stem.lower() != title.lower():
-                head += f" — {title}"
+                head += f" - {title}"
             if updated:
                 head += f" (updated {updated})"
             lines.append(f"{head}: {excerpt}" if excerpt else head)
@@ -697,7 +697,7 @@ def _cmd_vault(raw_args: str) -> str:
         if verb == "search":
             res = layer.search(rest, limit=8)
             return "\n".join(
-                f"- {r['path']} — {r.get('title', '')} ({r.get('updated', '')})\n  {(r.get('excerpt') or '')[:200]}"
+                f"- {r['path']} - {r.get('title', '')} ({r.get('updated', '')})\n  {(r.get('excerpt') or '')[:200]}"
                 for r in res
             ) or "No notes matched."
         if verb == "get":
