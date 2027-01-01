@@ -655,3 +655,21 @@ vault and Hindsight bank while each keeps its own native rules.
    launch.sh codex memory_status returns 15 notes, hindsight ok.
 5. Tests: 7 in shared-memory/tests (hook timeout 3.0, degraded lines hidden from prompt
    context); plugin 50; bridge 13. PACK COMPLETE, survive --check ok.
+
+## 20. Adversarial sweep round 13 (2027-01-02, hook privacy, probe cleanup, installer idempotency)
+
+1. SessionEnd hook privacy: it retained the last user/assistant exchange verbatim, and
+   Hindsight sends retained text to its LLM for fact extraction. Added redact_secrets():
+   sk-/pk-/rk-/ghp_/gho_/xox*/AKIA/AIza/github_pat tokens, Bearer tokens, password/passwd/
+   pwd/secret/token/api_key/access_key assignments and PEM private key blocks become
+   [REDACTED]; trivial sessions (user and answer both under 20 chars) are not retained.
+   Test added (8 shared-memory tests pass).
+2. Probe cleanup: the two Hindsight documents created by the round-11 tests
+   (codex retain e4ff09ea..., claude session-end 78021cb7...) were deleted through
+   delete_documents; recall no longer returns the probe text. The live Hermes session
+   document (local-b8979...) was left untouched.
+3. Installer idempotency verified: `claude mcp get shared-memory` and `codex mcp get
+   shared-memory` exit 0, and running install.sh again leaves ~/.claude/settings.json and
+   ~/.codex/config.toml identical.
+4. Gateway still runs PID 1433720 (started 2027-01-01 21:30:06) with its restart waiting
+   on the other live session (checked 07:17).

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -134,17 +135,37 @@ def _transcript_tail(path: str, max_chars: int = 1200) -> Dict[str, str]:
     return {"user": last_user, "assistant": last_assistant}
 
 
+_SECRET_RX = [
+    re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs]|AKIA|AIza)[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{12,}"),
+    re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\b\s*[:=]\s*\S+"),
+    re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----"),
+]
+
+
+def redact_secrets(text: str) -> str:
+    """Strip credential-looking strings before a transcript tail goes into Hindsight.
+
+    Hindsight sends retained text to its LLM for fact extraction, so a password or key
+    the user pasted into a Claude session must never leave the machine.
+    """
+    out = text or ""
+    for rx in _SECRET_RX:
+        out = rx.sub("[REDACTED]", out)
+    return out
+
+
 def session_end(data: Dict[str, Any]) -> None:
     tail = _transcript_tail(str(data.get("transcript_path") or ""))
-    if not tail["user"] and not tail["assistant"]:
-        return
+    if len(tail["user"]) < 20 and len(tail["assistant"]) < 20:
+        return  # trivial session (one-word answers): nothing worth keeping
     mem = _memory()
     try:
         project = _project(data)
         scope = "project:" + project
         content = (f"Claude Code session in project {project}. Last user request: {tail['user']} "
                    f"Last answer: {tail['assistant']}").strip()
-        mem.memory_retain(content[:2600], scope=scope, tags=["hook:session-end"])
+        mem.memory_retain(redact_secrets(content)[:2600], scope=scope, tags=["hook:session-end"])
     finally:
         close_hindsight(mem)
 

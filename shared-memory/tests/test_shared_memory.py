@@ -107,6 +107,14 @@ class SharedMemoryTest(unittest.TestCase):
         self.assertIn("vault a.md", text)
         self.assertNotIn("degraded", text)
 
+    def test_session_end_redacts_secrets_and_skips_trivial(self) -> None:
+        text = hooks.redact_secrets("use sk-live-abcdefgh12345678 and password=hunter2 then Bearer abcdef1234567890")
+        self.assertNotIn("sk-live", text)
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("abcdef1234567890", text)
+        self.assertIn("[REDACTED]", text)
+        self.assertEqual(hooks.redact_secrets("ordinary text about cooking"), "ordinary text about cooking")
+
     def test_hooks_emit_valid_specific_output(self) -> None:
         import io
         from contextlib import redirect_stdout
