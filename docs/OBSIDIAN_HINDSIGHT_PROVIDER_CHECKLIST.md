@@ -237,6 +237,8 @@ bridge, package manager, gates). Defects found and fixed, each covered by a test
    generic prompt injected the same 3 loosely related notes (coverage 0.14-0.18).
    Recall is now quality-gated on an idf-normalised relevance (>= 1.5) and query
    coverage (>= 0.25); vault_search stays ungated. Re-measured on the real vault:
+   (see section 13 for the later gate change: default relevance 1.8 and coverage
+   measured only over query terms present in the vault)
    "write the code for the landing page hero section" -> [], "why is the site slow
    today" -> [], "I just restarted this session. Verify now" -> [], "update the nma
    feed ranking" -> []; "how do I restart the gateway" -> Hermes Stack (2.49, cov 1.0)
@@ -550,3 +552,21 @@ Tests: 43 unit tests pass.
    stays at 1 on a second call while young, and starts a second prefetch once the recorded
    start is aged past the limit.
 3. 50 unit tests pass.
+
+## 16. Docs sync (2027-01-02, sweep round 10)
+
+Docs drift found and fixed after rounds 7 to 9 changed defaults and added a knob:
+- checklist section 7 footnote now points to the round-13 gate change (relevance default
+  1.8, coverage over in-vault terms only);
+- README env-knob line now names OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER;
+- vault note work/active/Obsidian Hindsight Memory Provider.md knob list and test count
+  brought up to date.
+
+Current defaults (source of truth = vault_layer.py / __init__.py):
+OBSIDIAN_HINDSIGHT_RECALL_NOTES 3, RECALL_CHARS 480, RECALL_MIN_RATIO 0.25,
+RECALL_MIN_SCORE 1.8, RECALL_MIN_COVERAGE 0.25, GET_CHARS 32768,
+INNER_PREFETCH_TIMEOUT 4.0 (clamp 0.5-6), INNER_STUCK_AFTER 90 (clamp 5-600),
+LOCK_FILE ~/.hermes/state/obsidian-hindsight/write.lock, WRITE_FOLDER notes,
+BRIDGE_SYNC 1, BRIDGE_DEBOUNCE 20, BRIDGE_SCRIPT ~/.hermes/bin/vault_hindsight_bridge.py.
+Vault git snapshots every 15 min (06:06, 06:21, 06:36 latest); bridge-generated files
+pending in the working tree are captured by the next snapshot.

@@ -752,7 +752,8 @@ Fresh machine (install-ultimate.sh Step 5c does the same):
     hermes plugins install hindsight --yes-deps --enable     # engine (catalog memory provider)
     hermes config set memory.provider obsidian-hindsight     # compose engine + vault
     # vault root: HERMES_VAULT_DIR in ~/.hermes/.env (default ~/vault)
-    # env knobs: OBSIDIAN_HINDSIGHT_RECALL_*, _GET_CHARS, _INNER_PREFETCH_TIMEOUT, _LOCK_FILE
+    # env knobs: OBSIDIAN_HINDSIGHT_RECALL_*, _GET_CHARS, _INNER_PREFETCH_TIMEOUT,
+    #            _INNER_STUCK_AFTER, _LOCK_FILE (defaults in the checklist section 16)
 
 ## 🔗 Vault <-> Hindsight bridge (vault_hindsight_bridge.py)
 
