@@ -148,5 +148,104 @@ class VaultLayerTest(unittest.TestCase):
         self.assertTrue(body.startswith("# Title"))
 
 
+class VaultLayerHardeningTest(unittest.TestCase):
+    """Sweep fixes: recall quality gate, get truncation, write locks/limits/origin."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.vault = Path(self._tmp.name)
+        _write(self.vault, "notes/cooking.md", "# Cooking\n\nRecipes with flour and the oven for laksa.\n")
+        _write(self.vault, "notes/payments.md", "# Payments\n\nDuitNow QR payments decision for myMOE.\n")
+        _write(self.vault, "notes/deploy.md", "# Deploy\n\nGateway restart steps for the deploy pipeline.\n")
+        os.environ["OBSIDIAN_HINDSIGHT_LOCK_FILE"] = str(self.vault / ".lock" / "write.lock")
+        self.layer = vl.VaultLayer(self.vault)
+        self.layer.recall_min_score = 1.5
+        self.layer.recall_min_coverage = 0.25
+
+    def tearDown(self) -> None:
+        os.environ.pop("OBSIDIAN_HINDSIGHT_LOCK_FILE", None)
+        self._tmp.cleanup()
+
+    def test_recall_quality_gate_drops_weak_common_word_matches(self) -> None:
+        hits = self.layer.recall("payments duitnow decision")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["path"], "notes/payments.md")
+        for h in hits:
+            self.assertIn("coverage", h)
+            self.assertIn("relevance", h)
+        # one shared generic word in every note is not a topical match
+        noisy = self.layer.recall("please update the thing for tomorrow and notes")
+        self.assertEqual(noisy, [])
+
+    def test_recall_has_absolute_score_floor(self) -> None:
+        strict = vl.VaultLayer(self.vault, recall_min_score=50.0, recall_min_coverage=0.0)
+        self.assertEqual(strict.recall("payments duitnow decision"), [])
+
+    def test_get_truncates_large_note(self) -> None:
+        _write(self.vault, "notes/big.md", "# Big\n\n" + ("payload " * 2000) + "\n")
+        layer = vl.VaultLayer(self.vault, get_max_chars=1000)
+        res = layer.get("notes/big.md")
+        self.assertTrue(res.get("truncated"))
+        self.assertLessEqual(len(res["body"]), 1000 + 20)
+        self.assertTrue(res["body"].endswith("[truncated]"))
+        self.assertGreater(res["chars"], 1000)
+        # explicit override
+        res2 = layer.get("notes/big.md", max_chars=2000)
+        self.assertTrue(res2.get("truncated"))
+
+    def test_write_refuses_oversized_existing_note(self) -> None:
+        big = _write(self.vault, "notes/huge.md", "# Huge\n\n" + ("x" * 5000) + "\n")
+        before = big.read_text(encoding="utf-8")
+        layer = vl.VaultLayer(self.vault, max_note_bytes=500)
+        res = layer.write_note("Huge", "replacement", mode="replace", path="notes/huge.md")
+        self.assertIn("error", res)
+        self.assertEqual(big.read_text(encoding="utf-8"), before)
+        res_create = layer.write_note("Huge", "replacement", mode="create", path="notes/huge.md")
+        self.assertIn("error", res_create)
+        self.assertEqual(big.read_text(encoding="utf-8"), before)
+
+    def test_write_origin_and_user_note_warning(self) -> None:
+        res = self.layer.write_note("Agent Note", "kept by agent", folder="notes")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["origin"], "agent")
+        note_path = res["path"]
+        text = (self.vault / note_path).read_text(encoding="utf-8")
+        self.assertIn("origin: hermes-agent", text)
+        res2 = self.layer.write_note("Payments", "more", mode="append", path="notes/payments.md")
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["origin"], "user")
+        self.assertIn("warning", res2)
+        self.assertNotIn("origin: hermes-agent", (self.vault / "notes/payments.md").read_text(encoding="utf-8").split("---")[1])
+        res3 = self.layer.write_note("Agent Note", "addendum", mode="append", path=note_path)
+        self.assertTrue(res3["ok"])
+        self.assertEqual(res3["origin"], "agent")
+        self.assertNotIn("warning", res3)
+
+    def test_write_refuses_dot_path_segment(self) -> None:
+        res = self.layer.write_note("Hidden", "x", path="notes/.hidden.md")
+        self.assertIn("error", res)
+        self.assertFalse((self.vault / "notes" / ".hidden.md").exists())
+
+    def test_concurrent_appends_do_not_lose_notes(self) -> None:
+        import threading
+        _write(self.vault, "notes/thread.md", "---\ntitle: Thread\n---\n# Thread\n\nstart\n")
+        errors = []
+
+        def work(i: int) -> None:
+            r = self.layer.write_note("Thread", f"line-{i}", mode="append", path="notes/thread.md")
+            if not r.get("ok"):
+                errors.append(r)
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        body = (self.vault / "notes/thread.md").read_text(encoding="utf-8")
+        for i in range(8):
+            self.assertIn(f"line-{i}", body)
+
+
 if __name__ == "__main__":
     unittest.main()

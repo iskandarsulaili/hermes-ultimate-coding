@@ -133,7 +133,7 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(block, self.provider.system_prompt_block())
 
     def test_prefetch_merges_vault_and_hindsight(self) -> None:
-        text = self.provider.prefetch("what did we decide about Obsidian and Hindsight", session_id="sess-1")
+        text = self.provider.prefetch("Obsidian Hindsight memory layer", session_id="sess-1")
         self.assertIn("# Obsidian Vault Notes", text)
         self.assertIn("brain/Key Decisions.md", text)
         self.assertIn("# Hindsight Memory", text)
@@ -252,6 +252,92 @@ class VaultOnlyTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.provider.on_pre_compress([{"role": "user", "content": "x"}], require_checkpoint=True)
         self.provider.shutdown()
+
+
+class SlowInner(FakeInner):
+    def __init__(self, delay: float = 1.2) -> None:
+        super().__init__()
+        self.delay = delay
+
+    def prefetch(self, query: str, *, session_id: str = "") -> str:
+        self.calls.append(("prefetch", query))
+        import time
+
+        time.sleep(self.delay)
+        return "# Hindsight Memory\nslow fact"
+
+
+class ProviderHardeningTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.vault = Path(self._tmp.name)
+        (self.vault / "brain").mkdir()
+        (self.vault / "brain" / "Payments.md").write_text(
+            "# Payments\n\nDuitNow QR payments decision for myMOE.\n", encoding="utf-8"
+        )
+        os.environ["OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"] = "0"
+        os.environ["HERMES_VAULT_DIR"] = str(self.vault)
+        os.environ["OBSIDIAN_HINDSIGHT_LOCK_FILE"] = str(self.vault / ".lock" / "write.lock")
+        os.environ["OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT"] = "0.3"
+        self.inner = SlowInner()
+        self.provider = oh.ObsidianHindsightProvider()
+        self.provider._inner = self.inner
+        self.provider._inner_attempted = True
+        self.provider._inner_tool_names = frozenset({"hindsight_retain"})
+        self.provider.initialize("slow-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
+
+    def tearDown(self) -> None:
+        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE"):
+            os.environ.pop(k, None)
+        self._tmp.cleanup()
+
+    def test_slow_inner_prefetch_bounded_vault_still_lands(self) -> None:
+        import time
+
+        t0 = time.time()
+        text = self.provider.prefetch("payments duitnow decision", session_id="slow-1")
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 0.9)
+        self.assertIn("# Obsidian Vault Notes", text)
+        self.assertIn("brain/Payments.md", text)
+        self.assertNotIn("# Hindsight Memory", text)
+        self.assertFalse(self.provider._inner_ok_this_turn)
+        # status stays honest: Hindsight did not answer this turn
+        st = self.provider.recall_status()
+        self.assertEqual(st.provider_label, "Obsidian")
+
+    def test_no_stacked_inner_prefetch_while_previous_runs(self) -> None:
+        self.provider.prefetch("payments duitnow decision", session_id="slow-1")
+        self.provider.prefetch("payments duitnow decision", session_id="slow-1")
+        prefetches = [c for c in self.inner.calls if c[0] == "prefetch"]
+        queues = [c for c in self.inner.calls if c[0] == "queue_prefetch"]
+        self.assertEqual(len(prefetches), 1)
+        self.assertTrue(queues)
+        # let the slow thread finish before the temp vault disappears
+        import time
+
+        time.sleep(1.1)
+
+    def test_vault_get_max_chars_through_tool(self) -> None:
+        big = self.vault / "notes"
+        big.mkdir(exist_ok=True)
+        (big / "big.md").write_text("# Big\n\n" + ("word " * 1200), encoding="utf-8")
+        res = json.loads(self.provider.handle_tool_call("vault_get", {"title": "notes/big.md", "max_chars": 1000}))
+        self.assertTrue(res.get("truncated"))
+        self.assertTrue(res["body"].endswith("[truncated]"))
+
+    def test_vault_write_tool_reports_origin(self) -> None:
+        res = json.loads(self.provider.handle_tool_call("vault_write", {"title": "From Tool", "content": "hello"}))
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(res.get("origin"), "agent")
+        self.assertIn("origin: hermes-agent", (self.vault / res["path"]).read_text(encoding="utf-8"))
+
+    def test_backup_paths_include_vault_and_bridge_state(self) -> None:
+        paths = self.provider.backup_paths()
+        self.assertIn(str(self.vault), paths)
+        bsd = Path(oh.BRIDGE_STATE_DIR).expanduser()
+        if bsd.exists():
+            self.assertIn(str(bsd), paths)
 
 
 if __name__ == "__main__":

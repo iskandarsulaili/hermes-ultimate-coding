@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 from agent.memory_provider import MemoryProvider, RecallStatus
 
 from .vault_layer import (
+    BRIDGE_STATE_DIR,
     VaultLayer,
     resolve_vault_dir,
     spawn_bridge_sync,
@@ -40,6 +41,16 @@ from .vault_layer import (
 logger = logging.getLogger(__name__)
 
 PROVIDER_NAME = "obsidian-hindsight"
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return default
 _GEN_REL = "agent-memory/hindsight"
 _MAX_PROMPT_NOTES = 40
 
@@ -73,6 +84,10 @@ VAULT_GET_SCHEMA: Dict[str, Any] = {
         "type": "object",
         "properties": {
             "title": {"type": "string", "description": "Note title, filename or vault-relative path."},
+            "max_chars": {
+                "type": "integer",
+                "description": "Optional cap on the returned body length (default 32768 characters); larger notes come back with truncated: true.",
+            },
         },
         "required": ["title"],
     },
@@ -188,6 +203,8 @@ class ObsidianHindsightProvider(MemoryProvider):
         self._prompt_block: Optional[str] = None
         self._inner_tool_names: frozenset = frozenset()
         self._last_vault_hits = 0
+        self._inner_prefetch_thread: Optional[threading.Thread] = None
+        self._inner_ok_this_turn = True
         self._last_warned: Dict[str, float] = {}
 
     # -- identity / availability ------------------------------------------------
@@ -344,24 +361,67 @@ class ObsidianHindsightProvider(MemoryProvider):
             "How the vault is used: relevant notes are searched and injected into your context automatically each turn. "
             "Use vault_get for a whole note, vault_search to look one up, vault_write to save a curated note the user asked "
             "you to keep (never a generated note), vault_standup for a briefing. Hindsight already keeps the running record "
-            "of every turn automatically, so do not write a note for ordinary conversation."
+            "of every turn automatically, so do not write a note for ordinary conversation. Only append to or replace a "
+            "note you did not create when the user asked for that edit; otherwise create a new note (agent-created notes "
+            "carry origin: hermes-agent in their frontmatter)."
         )
         return "\n".join(lines)
 
     # -- recall -------------------------------------------------------------------
 
+    def _inner_prefetch_bounded(self, query: str, session_id: str) -> tuple[str, bool]:
+        """Call the inner Hindsight prefetch with our own deadline.
+
+        Hermes bounds a provider's whole prefetch at 8 s and then stops calling the provider
+        while the stuck call runs (the shared _StuckCallGate). If the inner call blocked that
+        long, the vault block would be lost with it. Bounding it here (default 4 s) keeps the
+        vault recall always delivered; a late Hindsight result is picked up next turn.
+        When an earlier inner call is still running we do not stack another one: we only ask
+        for the next warm result and return nothing from Hindsight this turn.
+        """
+        inner = self._inner
+        if inner is None:
+            return "", False
+        timeout = _env_float("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", 4.0)
+        timeout = max(0.5, min(timeout, 6.0))
+        with self._lock:
+            prev = self._inner_prefetch_thread
+        if prev is not None and prev.is_alive():
+            try:
+                inner.queue_prefetch(query, session_id=session_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return "", False
+        box: Dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                box["text"] = inner.prefetch(query, session_id=session_id) or ""
+            except Exception as exc:  # noqa: BLE001
+                box["error"] = exc
+
+        thread = threading.Thread(target=_run, name="obsidian-hindsight-inner-prefetch", daemon=True)
+        with self._lock:
+            self._inner_prefetch_thread = thread
+        thread.start()
+        thread.join(timeout)
+        if thread.is_alive():
+            self._warn_once(
+                "inner-slow",
+                f"obsidian-hindsight: Hindsight prefetch exceeded {timeout:.1f}s; returning vault recall only this turn",
+            )
+            return "", False
+        if "error" in box:
+            self._warn_once("inner-prefetch", f"obsidian-hindsight: hindsight prefetch failed: {box['error']}")
+            return "", False
+        return str(box.get("text") or ""), True
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         if session_id:
             self._session_id = str(session_id).strip()
         vault_block = self._vault_recall_block(query)
-        h_text = ""
-        inner = self._inner
-        if inner is not None:
-            try:
-                h_text = inner.prefetch(query, session_id=session_id) or ""
-            except Exception as exc:  # noqa: BLE001 - vault recall still lands
-                logger.warning("obsidian-hindsight: hindsight prefetch failed: %s", exc)
-                h_text = ""
+        h_text, inner_ok = self._inner_prefetch_bounded(query, session_id)
+        self._inner_ok_this_turn = inner_ok
         parts = [p for p in (vault_block, h_text) if p and p.strip()]
         return "\n\n".join(parts)
 
@@ -404,7 +464,7 @@ class ObsidianHindsightProvider(MemoryProvider):
     def recall_status(self) -> Optional[RecallStatus]:
         inner = self._inner
         inner_status: Optional[RecallStatus] = None
-        if inner is not None:
+        if inner is not None and self._inner_ok_this_turn:
             try:
                 inner_status = inner.recall_status()
             except Exception:  # noqa: BLE001
@@ -486,7 +546,12 @@ class ObsidianHindsightProvider(MemoryProvider):
                 results = self._vault.search(str(args.get("query") or ""), limit=limit)
                 return json.dumps({"query": args.get("query", ""), "count": len(results), "results": results}, ensure_ascii=False)
             if tool_name == "vault_get":
-                return json.dumps(self._vault.get(str(args.get("title") or "")), ensure_ascii=False)
+                max_chars = args.get("max_chars")
+                try:
+                    max_chars = int(max_chars) if max_chars not in (None, "") else None
+                except (TypeError, ValueError):
+                    max_chars = None
+                return json.dumps(self._vault.get(str(args.get("title") or ""), max_chars=max_chars), ensure_ascii=False)
             if tool_name == "vault_multi_get":
                 titles = args.get("titles") or []
                 if isinstance(titles, str):
@@ -617,7 +682,7 @@ class ObsidianHindsightProvider(MemoryProvider):
         vault_dir = self._vault.vault_dir
         if vault_dir is not None:
             paths.append(str(vault_dir))
-        for extra in ("~/.hermes/hindsight", "~/.hindsight"):
+        for extra in ("~/.hermes/hindsight", "~/.hindsight", BRIDGE_STATE_DIR):
             p = Path(extra).expanduser()
             if p.exists():
                 paths.append(str(p))

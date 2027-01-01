@@ -195,3 +195,94 @@ Bridge sync spawned by the provider (vault-hindsight-bridge.log):
   vault is the deliberate surface (user edits + explicit `vault_write`).
 * The `/vault` slash command resolves the vault from the process env; the
   provider's own tools use the provider's bound vault dir (per profile).
+
+## 6. Follow-up (2027-01-01 evening): dependency env rebuild
+
+Symptom after a Hermes auto-update rebuilt the venv: in the new session the vault
+half worked (vault notes injected, vault tools OK) but the Hindsight half logged
+"Hindsight local mode disabled ... No module named 'hindsight_client'" and the
+injected Hindsight block said "Memory lookup failed this turn".
+
+Root cause: the package manager installs the ACTIVE memory provider's declared
+dependencies into a rebuilt environment (`pm.plugins_state.enabled_selection` adds
+the active provider to the member union). When memory.provider moved from
+`hindsight` to `obsidian-hindsight`, the hindsight plugin left the union, so the
+update's new env was built without hindsight-client / hindsight-embed.
+
+Fix: `plugins/obsidian-hindsight/pyproject.toml` declares the same two packages
+(hindsight-client>=0.10.1,<2 and hindsight-embed>=0.10.3,<2), then `hermes pm install`
+rebuilt the env (2b2a6a56...) with both installed; a fresh harness on that env
+shows the inner HindsightMemoryProvider in local_embedded mode, prefetch returning
+vault notes + Hindsight recall, recall_status "Hindsight + Obsidian" 118 memories.
+The running gateway must restart (SIGUSR1 / new session) to adopt the new env.
+
+## 7. Adversarial sweep (2027-01-01, after the gateway reload)
+
+Reviewed the whole integration from the inside (provider lifecycle, recall quality,
+write path, concurrency, failure isolation, dependency ownership, backup surface,
+prompt guidance) and the outside (Hermes MemoryManager timeouts/stuck-call gate,
+bridge, package manager, gates). Defects found and fixed, each covered by a test:
+
+1. Slow Hindsight could erase the vault recall. Hermes bounds a provider's whole
+   prefetch at 8 s and then skips that provider while the stuck call runs
+   (_StuckCallGate). The single blocking call to inner.prefetch was a path to losing
+   both layers. Now inner.prefetch runs in its own daemon thread under a 4 s deadline
+   (OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT, clamped 0.5-6.0); on timeout the vault
+   block is still returned, recall_status hides the stale inner status for that turn,
+   and a still-running previous call is not stacked (only queue_prefetch is sent).
+   Test: SlowInner (1.2 s) with 0.3 s budget -> prefetch < 0.9 s, vault present,
+   Hindsight absent, status Obsidian, one inner call + one queue_prefetch on a second
+   turn.
+2. Noisy per-turn vault recall. The old gate was relative-only, so nearly every
+   generic prompt injected the same 3 loosely related notes (coverage 0.14-0.18).
+   Recall is now quality-gated on an idf-normalised relevance (>= 1.5) and query
+   coverage (>= 0.25); vault_search stays ungated. Re-measured on the real vault:
+   "write the code for the landing page hero section" -> [], "why is the site slow
+   today" -> [], "I just restarted this session. Verify now" -> [], "update the nma
+   feed ranking" -> []; "how do I restart the gateway" -> Hermes Stack (2.49, cov 1.0)
+   + Patterns (1.53); "what did we decide about payments for myMOE" -> Key Decisions
+   (2.6) + Memories (1.96); "tell me about the host hardware" -> Host r730-001 (4.18);
+   "hindsight memory provider" -> the three provider notes (25.6/25.4/14.4).
+3. vault_write could overwrite a file it could not see. Existence was checked via the
+   scan, which skips notes over the size limit; a 250 KB note therefore looked new and
+   mode create would have renamed over it. Now the target file is stat'ed and read
+   directly, and an existing unreadable/oversized file is refused with a message.
+   Test: 5 KB note with a 500 byte limit, create and replace both refused, bytes intact.
+4. vault_write cross-process race. Two sessions (gateway + CLI) appending the same
+   note could lose one append. Read-modify-write now runs under the in-process RLock
+   plus fcntl.flock on ~/.hermes/state/obsidian-hindsight/write.lock (override
+   OBSIDIAN_HINDSIGHT_LOCK_FILE). Test: 8 threads appending -> all 8 lines present.
+5. Dot segments in paths. Only the first path segment was checked, so notes/.hidden.md
+   was allowed; every dot segment is now refused.
+6. Origin of written notes. Created notes carry origin: hermes-agent; append/replace
+   on a user-authored note returns a warning and origin user. Test caught the first
+   version returning the raw frontmatter value ("hermes-agent") where create returned
+   "agent"; normalised.
+7. vault_get had no size bound (up to the 256 KB scan limit per call). Default body
+   cap now 32768 chars (OBSIDIAN_HINDSIGHT_GET_CHARS) with truncated: true and chars;
+   the tool accepts max_chars.
+8. scan() followed file symlinks anywhere. A symlink inside the vault pointing outside
+   it could be read into recall/search; symlinks are now read only when they resolve
+   inside the vault.
+9. Prompt guidance. The vault block now says to append/replace only notes the agent
+   did not create when the user asked for that edit, and that agent-created notes carry
+   origin: hermes-agent.
+10. backup_paths missed the bridge state directory (~/.hermes/state/vault-hindsight-bridge);
+    now included so a restore keeps the bridge ledger and shadow copies.
+11. Dependency ownership after a memory.provider switch (see section 6): pyproject.toml
+    now declares hindsight-client>=0.10.1,<2 and hindsight-embed>=0.10.3,<2; pm reads
+    them for the active provider (pm.plugin_declarations.read_python_declaration) and
+    the rebuilt env 2b2a6a56 has both installed.
+
+Verification after the fixes (runtime env 2b2a6a56, real vault, live daemon):
+- 36 unit tests pass (24 before, 12 new).
+- Harness: inner mode local_embedded available; prefetch 1.36 s, 24173 chars, vault
+  and Hindsight present; recall_status "Hindsight + Obsidian" count 110; 13 tools;
+  get_config_schema returns the Hindsight fields; /vault search returns the bridge
+  note; vault_search("hindsight bridge") -> 3 hits, first Vault Hindsight Bridge.md.
+- verify-pack-completeness: PACK COMPLETE (21 plugins). hermes plugins validate:
+  passed. survive.sh --check: stack complete.
+
+Known limits kept as design: vault recall is lexical (ms, no index, no embedding
+model); generated notes never injected; no automatic per-turn vault writes; one
+external memory provider slot.

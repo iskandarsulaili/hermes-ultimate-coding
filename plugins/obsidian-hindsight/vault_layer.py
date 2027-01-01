@@ -20,6 +20,7 @@ with the Hindsight provider and the vault <-> Hindsight bridge syncs the two.
 from __future__ import annotations
 
 import datetime as _dt
+import contextlib
 import json
 import logging
 import math
@@ -337,7 +338,10 @@ class VaultLayer:
         recall_notes: Optional[int] = None,
         recall_chars: Optional[int] = None,
         recall_min_ratio: Optional[float] = None,
+        recall_min_score: Optional[float] = None,
+        recall_min_coverage: Optional[float] = None,
         write_folder: Optional[str] = None,
+        get_max_chars: Optional[int] = None,
         max_note_bytes: int = MAX_NOTE_BYTES,
     ):
         self._lock = threading.RLock()
@@ -349,9 +353,18 @@ class VaultLayer:
         self.recall_min_ratio = (
             _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_RATIO", 0.25) if recall_min_ratio is None else float(recall_min_ratio)
         )
+        self.recall_min_score = (
+            _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_SCORE", 1.5) if recall_min_score is None else float(recall_min_score)
+        )
+        self.recall_min_coverage = (
+            _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_COVERAGE", 0.25) if recall_min_coverage is None else float(recall_min_coverage)
+        )
         self.write_folder = (
             os.environ.get("OBSIDIAN_HINDSIGHT_WRITE_FOLDER", DEFAULT_WRITE_FOLDER).strip() or DEFAULT_WRITE_FOLDER
         ) if write_folder is None else write_folder
+        self.get_max_chars = (
+            _env_int("OBSIDIAN_HINDSIGHT_GET_CHARS", 32768) if get_max_chars is None else max(1000, int(get_max_chars))
+        )
         self.max_note_bytes = max_note_bytes
 
     # -- vault resolution -------------------------------------------------------
@@ -411,6 +424,10 @@ class VaultLayer:
         if root is None:
             return []
         found: Dict[str, Note] = {}
+        try:
+            real_root = root.resolve()
+        except OSError:
+            real_root = root
         for dirpath, dirnames, filenames in os.walk(root):
             here = Path(dirpath)
             rel_dir = self._rel(here, root) if here != root else ""
@@ -429,7 +446,16 @@ class VaultLayer:
                 rel = f"{rel_dir}/{fname}" if rel_dir else fname
                 path = here / fname
                 try:
-                    st = path.stat()
+                    if path.is_symlink():
+                        # a symlink in the vault may only be read when it stays inside the vault
+                        resolved = path.resolve()
+                        try:
+                            resolved.relative_to(real_root)
+                        except ValueError:
+                            continue
+                        st = resolved.stat()
+                    else:
+                        st = path.stat()
                 except OSError:
                     continue
                 with self._lock:
@@ -461,7 +487,11 @@ class VaultLayer:
             return [n.to_summary() for n in notes[: max(1, limit)]]
         return self._rank(notes, terms, limit=limit)
 
-    def _rank(self, notes: List[Note], terms: List[str], *, limit: int) -> List[Dict[str, Any]]:
+    def _rank(self, notes: List[Note], terms: List[str], *, limit: int,
+              apply_quality_gate: bool = False) -> List[Dict[str, Any]]:
+        """BM25-style ranking. With *apply_quality_gate* (per-turn recall, not the explicit
+        search tool) a hit must also clear an absolute score and a query-coverage floor so a
+        single common word cannot inject three unrelated notes on every message."""
         prepared: List[Tuple[Note, Counter, Counter, set]] = []
         total_len = 0
         for note in notes:
@@ -478,16 +508,22 @@ class VaultLayer:
                 if term in body_c or term in title_c or term in tags:
                     df[term] += 1
         idf = {t: math.log(1.0 + (n_docs - df[t] + 0.5) / (df[t] + 0.5)) for t in terms}
+        total_idf = sum(idf.values()) or 1.0
+        # Score is normalised by the query's mean idf so the gate means the same thing on a
+        # 14-note vault and a 500-note one (raw BM25 idf shrinks as the corpus grows).
+        mean_idf = max(1e-9, total_idf / len(terms))
         top_score, scored = 0.0, []
         for note, body_c, title_c, tags in prepared:
             doc_len = sum(body_c.values())
             score = 0.0
+            matched_idf = 0.0
             for term in terms:
                 tf_body = body_c.get(term, 0)
                 tf_title = title_c.get(term, 0)
                 tag_hit = 1.0 if term in tags else 0.0
                 if not (tf_body or tf_title or tag_hit):
                     continue
+                matched_idf += idf[term]
                 norm = 2.2 * tf_body / (tf_body + 1.2 * (0.25 + 0.75 * doc_len / avg_len)) if tf_body else 0.0
                 score += idf[term] * (norm + 3.0 * min(tf_title, 2) + 2.0 * tag_hit)
             if len(terms) >= 2:
@@ -496,18 +532,26 @@ class VaultLayer:
                 if needle in hay:
                     score += 1.5 * max(idf.values())
             if score > 0:
-                scored.append((score, note))
+                coverage = matched_idf / total_idf
+                relevance = score / mean_idf
+                if apply_quality_gate:
+                    if relevance < self.recall_min_score or coverage < self.recall_min_coverage:
+                        continue
+                scored.append((score, coverage, relevance, note))
                 top_score = max(top_score, score)
         if not scored:
             return []
-        scored.sort(key=lambda pair: (-pair[0], pair[1].path))
+        scored.sort(key=lambda item: (-item[0], item[3].path))
         floor = max(1e-9, top_score * max(0.0, min(1.0, self.recall_min_ratio)))
         out: List[Dict[str, Any]] = []
-        for score, note in scored:
+        for score, coverage, relevance, note in scored:
             if score < floor and out:
                 break
             excerpt = make_excerpt(note.body, terms, width=self.recall_chars)
-            out.append(note.to_summary(excerpt=excerpt, score=score))
+            summary = note.to_summary(excerpt=excerpt, score=score)
+            summary["coverage"] = round(coverage, 2)
+            summary["relevance"] = round(relevance, 2)
+            out.append(summary)
             if len(out) >= max(1, limit):
                 break
         return out
@@ -520,7 +564,7 @@ class VaultLayer:
         notes = [n for n in self.scan(include_generated=False) if n.recall_eligible]
         if not notes:
             return []
-        return self._rank(notes, terms, limit=self.recall_notes)
+        return self._rank(notes, terms, limit=self.recall_notes, apply_quality_gate=True)
 
     # -- read -------------------------------------------------------------------
 
@@ -560,10 +604,17 @@ class VaultLayer:
             return hits[0], [n.path for n in hits[:10]]
         return None, []
 
-    def get(self, key: str) -> Dict[str, Any]:
+    def get(self, key: str, max_chars: Optional[int] = None) -> Dict[str, Any]:
         note, candidates = self.find_note(key)
         if note is not None:
-            return note.to_full()
+            full = note.to_full()
+            limit = self.get_max_chars if max_chars is None else max(1000, int(max_chars))
+            body = full.get("body", "")
+            if len(body) > limit:
+                full["body"] = body[:limit].rstrip() + "\n[truncated]"
+                full["truncated"] = True
+                full["chars"] = len(body)
+            return full
         if candidates:
             return {"error": f"ambiguous note reference: {key!r}", "candidates": candidates}
         return {"error": f"note not found: {key!r}"}
@@ -577,10 +628,53 @@ class VaultLayer:
     # -- write ------------------------------------------------------------------
 
     def _existing_for_write(self, rel: str) -> Optional[Note]:
-        for note in self.scan(include_generated=True):
-            if note.path.lower() == rel.lower():
-                return note
-        return None
+        """Read the target file directly, not via the scan: a note over the scanner size
+        limit is absent from the scan and would otherwise look new and be overwritten."""
+        root = self.vault_dir
+        if root is None:
+            return None
+        path = root / rel
+        try:
+            if not path.is_file():
+                return None
+            st = path.stat()
+        except OSError:
+            return None
+        return self._read_note(root, path, rel, st)
+
+    @contextlib.contextmanager
+    def _write_lock(self):
+        """Serialise note writes inside this process and across processes (gateway + CLI)."""
+        lock_path = Path(
+            os.environ.get("OBSIDIAN_HINDSIGHT_LOCK_FILE", "~/.hermes/state/obsidian-hindsight/write.lock")
+        ).expanduser()
+        fh = None
+        with self._lock:
+            try:
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                fh = open(lock_path, "a+", encoding="utf-8")
+                try:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                except (ImportError, OSError):
+                    pass  # non-POSIX: the in-process lock still serialises this process
+            except OSError:
+                fh = None
+            try:
+                yield
+            finally:
+                if fh is not None:
+                    try:
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
 
     def write_note(
         self,
@@ -614,7 +708,7 @@ class VaultLayer:
             rel += ".md"
         # refuse anything that escapes the vault or targets machine-managed trees
         parts = Path(rel).parts
-        if rel.startswith("/") or any(p in ("..", "") for p in parts) or parts[0].startswith("."):
+        if rel.startswith("/") or any(p in ("..", "") for p in parts) or any(p.startswith(".") for p in parts):
             return {"error": f"refusing unsafe note path: {rel!r}"}
         if rel == GEN_DIR or rel.startswith(GEN_DIR + "/"):
             return {"error": (
@@ -630,66 +724,85 @@ class VaultLayer:
         if target.is_dir():
             return {"error": f"path is a directory: {rel!r}"}
 
-        existing = self._existing_for_write(rel)
-        today = _dt.date.today().isoformat()
-        if existing is not None:
-            if existing.generated:
+        # The whole read-modify-write runs under one lock, inside this process and across
+        # processes (a gateway session and a CLI session can both write the vault).
+        with self._write_lock():
+            exists = target.is_file()
+            existing = self._existing_for_write(rel) if exists else None
+            if exists and existing is None:
                 return {"error": (
-                    f"{rel} is a bridge-generated Hindsight note; it is not writable through this tool. "
-                    "Edit it in Obsidian to record a user correction, or choose another path."
+                    f"{rel} exists but is larger than the scanner limit or unreadable, so it cannot be "
+                    "rewritten safely through this tool; edit it in Obsidian or choose another path."
                 )}
-            if mode == "create":
-                return {"error": (
-                    f"note already exists: {rel}. Use mode 'append' to add to it or 'replace' to rewrite it."
-                )}
-            fm_lines = self._frontmatter_lines_preserving(existing, today)
-            if mode == "append":
-                body = existing.body.rstrip() + "\n\n" + body_in + "\n"
+            today = _dt.date.today().isoformat()
+            if existing is not None:
+                if existing.generated:
+                    return {"error": (
+                        f"{rel} is a bridge-generated Hindsight note; it is not writable through this tool. "
+                        "Edit it in Obsidian to record a user correction, or choose another path."
+                    )}
+                if mode == "create":
+                    return {"error": (
+                        f"note already exists: {rel}. Use mode 'append' to add to it or 'replace' to rewrite it."
+                    )}
+                fm_lines = self._frontmatter_lines_preserving(existing, today)
+                if mode == "append":
+                    body = existing.body.rstrip() + "\n\n" + body_in + "\n"
+                else:
+                    body = body_in + "\n"
+                    if not any(_H1_RE.match(line) for line in body.splitlines()[:5]):
+                        body = f"# {title}\n\n{body}"
+                created = False
+                fm_origin = str(existing.frontmatter.get("origin") or "").strip().lower()
+                origin = "agent" if fm_origin in ("hermes-agent", "agent") else "user"
             else:
+                fm_lines = [
+                    "---", f"title: {_yaml_scalar(title)}", f"created: {today}", f"updated: {today}",
+                    "origin: hermes-agent",
+                ]
+                if tags:
+                    clean = [str(t).strip() for t in tags if str(t).strip()]
+                    if clean:
+                        fm_lines.append("tags: [" + ", ".join(_yaml_scalar(t) for t in clean) + "]")
+                fm_lines.append("---")
                 body = body_in + "\n"
                 if not any(_H1_RE.match(line) for line in body.splitlines()[:5]):
                     body = f"# {title}\n\n{body}"
-            created = False
-        else:
-            fm_lines = ["---", f"title: {_yaml_scalar(title)}", f"created: {today}", f"updated: {today}"]
-            if tags:
-                clean = [str(t).strip() for t in tags if str(t).strip()]
-                if clean:
-                    fm_lines.append("tags: [" + ", ".join(_yaml_scalar(t) for t in clean) + "]")
-            fm_lines.append("---")
-            body = body_in + "\n"
-            if not any(_H1_RE.match(line) for line in body.splitlines()[:5]):
-                body = f"# {title}\n\n{body}"
-            created = True
-        text = "\n".join(fm_lines) + "\n" + body.rstrip("\n") + "\n"
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=".note-", suffix=".tmp", dir=str(target.parent))
+                created = True
+                origin = "agent"
+            text = "\n".join(fm_lines) + "\n" + body.rstrip("\n") + "\n"
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp_name, target)
-            except BaseException:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=".note-", suffix=".tmp", dir=str(target.parent))
                 try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
-        except OSError as exc:
-            return {"error": f"write failed: {exc}"}
-        with self._lock:
-            self._cache.pop(rel, None)
-        return {
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        handle.write(text)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(tmp_name, target)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+            except OSError as exc:
+                return {"error": f"write failed: {exc}"}
+            with self._lock:
+                self._cache.pop(rel, None)
+        result: Dict[str, Any] = {
             "ok": True,
             "path": rel,
             "title": title,
             "mode": mode,
             "created": created,
+            "origin": origin,
             "bytes": len(text.encode("utf-8")),
             "note": f"{rel} saved. The vault <-> Hindsight bridge will ingest it into Hindsight on its next sync.",
         }
+        if existing is not None and origin == "user" and mode in ("append", "replace"):
+            result["warning"] = "this note was authored by the user, not by this tool; it was modified as requested"
+        return result
 
     def _frontmatter_lines_preserving(self, note: Note, today: str) -> List[str]:
         """Keep the existing frontmatter lines, only refreshing/adding `updated:`."""
@@ -729,6 +842,8 @@ class VaultLayer:
             "recall_notes": self.recall_notes,
             "recall_chars": self.recall_chars,
             "recall_min_ratio": self.recall_min_ratio,
+            "recall_min_score": self.recall_min_score,
+            "recall_min_coverage": self.recall_min_coverage,
             "write_folder": self.write_folder,
             "bridge": bridge_status(),
         }
