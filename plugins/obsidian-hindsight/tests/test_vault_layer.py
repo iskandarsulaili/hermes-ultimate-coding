@@ -177,6 +177,18 @@ class VaultLayerHardeningTest(unittest.TestCase):
         noisy = self.layer.recall("please update the thing for tomorrow and notes")
         self.assertEqual(noisy, [])
 
+    def test_recall_ignores_out_of_vocabulary_query_words_for_coverage(self) -> None:
+        # Words that appear nowhere in the vault used to carry the highest idf and dominate the
+        # coverage denominator, so this on-topic but wordy query recalled nothing.
+        _write(self.vault, "notes/provider.md",
+               "# Obsidian Hindsight Memory Provider\n\nThe vault bridge syncs notes into Hindsight; memory combo.\n")
+        hits = self.layer.recall(
+            "Also verify if hindsights+obsidian+builtin hermes memory combo are being fully synergized and utilized"
+        )
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["path"], "notes/provider.md")
+        self.assertGreaterEqual(hits[0]["coverage"], 0.75)
+
     def test_recall_has_absolute_score_floor(self) -> None:
         strict = vl.VaultLayer(self.vault, recall_min_score=50.0, recall_min_coverage=0.0)
         self.assertEqual(strict.recall("payments duitnow decision"), [])

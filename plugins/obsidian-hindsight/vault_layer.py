@@ -370,7 +370,7 @@ class VaultLayer:
             _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_RATIO", 0.25) if recall_min_ratio is None else float(recall_min_ratio)
         )
         self.recall_min_score = (
-            _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_SCORE", 1.5) if recall_min_score is None else float(recall_min_score)
+            _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_SCORE", 1.8) if recall_min_score is None else float(recall_min_score)
         )
         self.recall_min_coverage = (
             _env_float("OBSIDIAN_HINDSIGHT_RECALL_MIN_COVERAGE", 0.25) if recall_min_coverage is None else float(recall_min_coverage)
@@ -524,10 +524,14 @@ class VaultLayer:
                 if term in body_c or term in title_c or term in tags:
                     df[term] += 1
         idf = {t: math.log(1.0 + (n_docs - df[t] + 0.5) / (df[t] + 0.5)) for t in terms}
-        total_idf = sum(idf.values()) or 1.0
+        # Coverage is measured against the query terms that exist ANYWHERE in the vault: an
+        # out-of-vocabulary word (df 0) has the highest idf of all and would otherwise dominate
+        # the denominator, so a prompt like "verify ... hindsight ... synergized ... utilized"
+        # was rejected even though every vault word in it matched.
+        total_idf = sum(idf[t] for t in terms if df[t] > 0) or 1.0
         # Score is normalised by the query's mean idf so the gate means the same thing on a
         # 14-note vault and a 500-note one (raw BM25 idf shrinks as the corpus grows).
-        mean_idf = max(1e-9, total_idf / len(terms))
+        mean_idf = max(1e-9, sum(idf.values()) / len(terms))
         top_score, scored = 0.0, []
         for note, body_c, title_c, tags in prepared:
             doc_len = sum(body_c.values())

@@ -467,3 +467,40 @@ Tests: 43 unit tests pass.
    POST /v1/default/banks/hermes/operations/{id}/retry (10 accepted, 1 already retrying):
    failed operations went 11 -> 0, nodes 10,694 -> 10,705, pending 1. The 11 session
    documents are back in the graph.
+
+## 13. Adversarial sweep round 7 (2027-01-02, trio verification: vault gate rejected an on-topic prompt)
+
+1. Checking the trio on the user's own question ("Also verify if hindsights+obsidian+builtin
+   hermes memory combo are being fully synergized and utilized") showed the per-turn vault
+   recall returned [] for that exact prompt: the coverage denominator summed idf over ALL
+   query terms, including out-of-vocabulary ones (df 0, idf ~3.4, the highest), so on-topic
+   words with high df (idf 0.1-0.4) could never reach the 0.25 coverage floor. FIX: total_idf
+   sums only query terms that exist in the vault; mean_idf (score normalisation) unchanged.
+   The exact prompt now recalls Obsidian Hindsight Memory Provider (relevance 6.34,
+   coverage 0.51), Hindsight Memory Provider (4.56), Vault Hindsight Bridge (3.92, 1.0). Test
+   added: out-of-vocabulary filler words around topic words still recall.
+2. After the fix one weak unrelated match appeared ("why is the site slow today" -> Patterns,
+   relevance 1.52), so the default recall_min_score moved 1.5 -> 1.8 (env knob unchanged):
+   re-measured, unrelated prompts [] ("write the code for the landing page hero section",
+   "I just restarted this session. Verify now", "update the nma feed ranking", "what is the
+   capital of France"), "how do I restart the gateway" -> Hermes Stack only (2.56),
+   "payments for myMOE" -> Key Decisions (2.94), "host hardware" -> Host r730-001 (5.86), the
+   topic prompt -> 3 notes (lowest 3.92). 47 unit tests.
+3. Trio state at verification (06:26-06:30 +08): built-in MEMORY.md 183,391 chars (206
+   entries, 41%) with the archive pointer; USER.md 89,112 (159 entries, 32%). Live tools
+   answered through the provider: vault_status (provider obsidian-hindsight, notes 14,
+   generated 4, bridge ok 14 tracked, errors 0, pending deletes 0, last sync 06:25:51,
+   hindsight loaded), vault_search (5 hits incl. the generated snapshot flagged
+   generated:true), hindsight_recall (108 facts). Harness: prompt block has "# Hindsight
+   Memory", "# Obsidian Vault Memory" and the "built-in MEMORY.md / USER.md" authority line;
+   prefetch for a vault query returned both blocks in 0.73 s with vault notes FIRST then
+   Hindsight (authority order); recall_status "Hindsight + Obsidian", count 117; 13 tools.
+   Hindsight bank: 10,833 nodes (2,810 experience, 7,225 observation, 798 world), 351,390
+   links, 55 documents, pending 0, failed 0, last write 22:25 UTC.
+4. Cross-layer loop evidence: the round-6 MEMORY.md addition reappeared as the top Hindsight
+   observation (turn retention feeds Hindsight); the round-6 vault note edit was retained
+   in Hindsight (vault doc updated 22:19 UTC, 19 memory units); the deleted duplicate was
+   removed from Hindsight; vault documents are in 1:1 with vault notes (14/14 tracked ok);
+   the bridge projects Hindsight back into the vault as the 4 generated files.
+5. Live module in the gateway PID 1433720 (21:30:06) is still pre-round-4; the pending
+   restart-when-idle remains queued (2 active agents at last check).
