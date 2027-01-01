@@ -603,6 +603,35 @@ class ObsidianHindsightProvider(MemoryProvider):
         except Exception as exc:  # noqa: BLE001
             logger.debug("obsidian-hindsight: inner on_turn_start failed: %s", exc)
 
+    def post_setup(self, hermes_home: str, config: dict) -> None:
+        """Keep `hermes memory setup obsidian-hindsight` running the Hindsight setup wizard.
+
+        hermes_cli/memory_setup._post_setup_hook calls provider.post_setup when the provider
+        defines one; without this forward the wizard would silently be skipped and the
+        Hindsight mode/bank settings could only be edited by hand.
+        """
+        inner = self._load_inner()
+        hook = getattr(inner, "post_setup", None) if inner is not None else None
+        if hook is None:
+            return
+        hook(hermes_home, config)
+
+    def read_only_tool_names(self) -> List[str]:
+        """Read-only memory tools (recall/read only; no write, retain or reindex)."""
+        names: List[str] = []
+        inner = self._inner
+        if inner is not None:
+            hook = getattr(inner, "read_only_tool_names", None)
+            if callable(hook):
+                try:
+                    names.extend(str(n) for n in (hook() or []))
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("obsidian-hindsight: inner read_only_tool_names failed: %s", exc)
+        for name in ("vault_search", "vault_get", "vault_multi_get", "vault_status", "vault_standup"):
+            if name not in names:
+                names.append(name)
+        return names
+
     def on_memory_write(self, action: str, target: str, content: str,
                         metadata: Optional[dict[str, Any]] = None) -> None:
         inner = self._inner

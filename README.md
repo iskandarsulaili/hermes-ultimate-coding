@@ -215,6 +215,7 @@ cp -r /tmp/hermes-ultimate-coding/plugins/hermes-orchestra ~/.hermes/plugins/her
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-searxng ~/.hermes/plugins/hermes-searxng
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-cloakbrowser ~/.hermes/plugins/hermes-cloakbrowser
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-vault ~/.hermes/plugins/hermes-vault
+cp -r /tmp/hermes-ultimate-coding/plugins/obsidian-hindsight ~/.hermes/plugins/obsidian-hindsight
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-agents ~/.hermes/plugins/hermes-agents
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-tps ~/.hermes/plugins/hermes-tps
 cp -r /tmp/hermes-ultimate-coding/plugins/hermes-moa-trigger ~/.hermes/plugins/hermes-moa-trigger
@@ -708,7 +709,8 @@ keeps shader work for technical trades — that is a refusal by design, not a mi
 | hermes-orchestra | Spec-driven development — OpenSpec artifact DAG + Beads issue tracking |
 | hermes-searxng | Metasearch across 170+ engines (general, news, images, video, science) |
 | hermes-cloakbrowser | Stealth browser automation for JS-heavy / anti-bot pages |
-| hermes-vault | Persistent memory vault — semantic search + structured notes |
+| hermes-vault | Persistent memory vault — legacy task plugin (disabled; superseded by obsidian-hindsight) |
+| obsidian-hindsight | Memory provider — Hindsight engine + Obsidian vault as one Hermes memory layer (prompt block, per-turn vault recall, 6 hindsight + 7 vault tools, `/vault` command). Set `memory.provider: obsidian-hindsight` |
 | hermes-agents | Multi-agent orchestration — 20+ specialist personas, auto-synced skills |
 | hermes-tps | TUI status bar — t/s, plugin usage indicators, 💭REF/🎯AGG MoA role chip |
 | hermes-moa-trigger | MoA planning trigger — automatic max-reasoning pass on todo/plan writes + manual planning_trigger tool |
@@ -754,10 +756,13 @@ to `~/.hermes/bin/`).
 - Hermes default memory (MEMORY.md / USER.md) is never written; `promotion-candidates.md`
   only lists high-proof observations for a manual promotion.
 
-Wiring: `hermes-vault` plugin `on_session_start` hook spawns one detached sync, and the
-user timer `hermes-vault-bridge.timer` runs every 3 minutes (`systemd/`). `tools/survive.sh`
-section `[3d]` installs the script + units, enables the timer, runs a sync and checks
-freshness in `--check`.
+Wiring: the `obsidian-hindsight` memory provider (the active `memory.provider`; the
+legacy `hermes-vault` task plugin is disabled and listed in
+`~/.hermes/state/pack-plugins-optout`) spawns one detached sync at session start and
+session end, and the user timer `hermes-vault-bridge.timer` runs every 3 minutes
+(`systemd/`). `tools/survive.sh` section `[3d]` installs the script + units, enables the
+timer, runs a sync and checks freshness in `--check`. Checklist and proofs:
+`docs/OBSIDIAN_HINDSIGHT_PROVIDER_CHECKLIST.md`.
 
     /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py status
     /usr/bin/python3 ~/.hermes/bin/vault_hindsight_bridge.py sync --dry-run

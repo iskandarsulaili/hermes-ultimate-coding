@@ -286,3 +286,39 @@ Verification after the fixes (runtime env 2b2a6a56, real vault, live daemon):
 Known limits kept as design: vault recall is lexical (ms, no index, no embedding
 model); generated notes never injected; no automatic per-turn vault writes; one
 external memory provider slot.
+
+## 8. Adversarial sweep round 2 (2027-01-01, after the 20:49 reload)
+
+New ground this round: Hermes CLI integration surface, method-level parity with the
+inner Hindsight provider, cross-process behaviour, concurrency, docs and skill drift.
+
+1. post_setup was not forwarded. hermes_cli/memory_setup._post_setup_hook calls
+   provider.post_setup(hermes_home, config) when the provider defines one; the inner
+   Hindsight provider uses it to run its setup wizard (mode, bank, deps). Without the
+   forward, `hermes memory setup obsidian-hindsight` would silently skip the wizard.
+   Added forward (no inner -> no-op). Verified: memory_setup._get_available_providers()
+   lists obsidian-hindsight with has post_setup True, 53 config schema fields.
+2. read_only_tool_names was not forwarded. Implemented: inner names plus vault_search,
+   vault_get, vault_multi_get, vault_status, vault_standup (vault_write and
+   vault_reindex excluded). Returns 9 names; vault-only mode returns the 5 vault ones.
+3. Method parity audited with AST: every public method the inner Hindsight provider
+   defines is now implemented/forwarded by the provider (post_setup and
+   read_only_tool_names were the only two gaps; on_profile_created/on_profile_renamed
+   are base no-ops and the inner does not implement them either).
+4. Doc/skill drift: README install snippet (hardcoded cp list) lacked obsidian-hindsight,
+   the plugin table had no obsidian-hindsight row, and the bridge wiring paragraph still
+   named the hermes-vault on_session_start hook; the hermes-vault skill still said it
+   works with the hermes-vault plugin. All corrected. install-ultimate.sh copies
+   plugins/*/ dynamically, so a fresh machine gets obsidian-hindsight either way.
+5. Cross-process write lock proven for real: 4 separate python processes x 10 appends
+   to one note -> 0 lost lines (fcntl.flock under the RLock).
+6. Concurrency stress on the real vault: 48 parallel prefetch + vault_search + vault_get
+   calls across 6 queries -> 0 errors, 0.65 s total, 0.64 s max per call.
+7. Live checks: hermes doctor "obsidian-hindsight provider active"; every session since
+   the 20:49 reload shows registered (13 tools), initialized (vault + Hindsight checkpoint
+   api v2), activated; agent.log 12092-12095. hermes memory status active.
+8. Stray-file check on the installed copy (diff -rq repo vs ~/.hermes/plugins clean after
+   removing two test files a manual cp had placed in the plugin root); installed copy
+   identical to the repo.
+
+Tests: 37 unit tests pass.

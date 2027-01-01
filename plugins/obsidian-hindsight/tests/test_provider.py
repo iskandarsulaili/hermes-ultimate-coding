@@ -73,6 +73,12 @@ class FakeInner(MemoryProvider):
     def on_memory_write(self, action, target, content, metadata=None) -> None:
         self.calls.append(("on_memory_write", action, target, content))
 
+    def post_setup(self, hermes_home, config) -> None:
+        self.calls.append(("post_setup", hermes_home, bool(config)))
+
+    def read_only_tool_names(self):
+        return ["hindsight_recall", "hindsight_search_pages"]
+
     def on_session_switch(self, new_session_id, *, parent_session_id="", reset=False, **kwargs) -> None:
         self.calls.append(("on_session_switch", new_session_id, reset))
 
@@ -165,6 +171,16 @@ class ProviderTest(unittest.TestCase):
         self.assertIn(("queue_prefetch", "hello there"), self.inner.calls)
         self.assertIn(("sync_turn", "user said", "assistant said"), self.inner.calls)
 
+    def test_post_setup_and_read_only_tool_names_forward(self) -> None:
+        self.provider.post_setup("/tmp/home", {"memory": {}})
+        self.assertIn(("post_setup", "/tmp/home", True), self.inner.calls)
+        ro = self.provider.read_only_tool_names()
+        for name in ("hindsight_recall", "hindsight_search_pages", "vault_search", "vault_get",
+                     "vault_multi_get", "vault_status", "vault_standup"):
+            self.assertIn(name, ro)
+        self.assertNotIn("vault_write", ro)
+        self.assertNotIn("vault_reindex", ro)
+
     def test_tool_schemas_union(self) -> None:
         names = [s["name"] for s in self.provider.get_tool_schemas()]
         for expected in ("hindsight_retain", "hindsight_recall", "vault_search", "vault_get", "vault_multi_get",
@@ -251,6 +267,8 @@ class VaultOnlyTest(unittest.TestCase):
         self.assertEqual(self.provider.on_pre_compress([{"role": "user", "content": "x"}]), "")
         with self.assertRaises(RuntimeError):
             self.provider.on_pre_compress([{"role": "user", "content": "x"}], require_checkpoint=True)
+        self.assertTrue(self.provider.read_only_tool_names())
+        self.provider.post_setup("/tmp/home", {})  # no inner: safe no-op
         self.provider.shutdown()
 
 
