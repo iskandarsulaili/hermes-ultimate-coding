@@ -1,0 +1,152 @@
+"""Unit tests for the Obsidian vault memory layer (stdlib unittest, temp vault)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import vault_layer as vl  # noqa: E402
+
+
+def _write(base: Path, rel: str, text: str) -> Path:
+    path = base / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+class VaultLayerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.vault = Path(self._tmp.name)
+        _write(self.vault, "Home.md", "# Hermes Vault\n\nIndex of the vault notes.\n")
+        _write(
+            self.vault,
+            "brain/Key Decisions.md",
+            "# Key Decisions\n\n- 2026-12-28: Keep the RM1M 2027 goal committed.\n"
+            "- 2027-01-01: Obsidian vault wired as a Hermes memory layer.\n",
+        )
+        _write(
+            self.vault,
+            "brain/Gotchas.md",
+            "# Gotchas\n\nLessons learned the hard way about config.yaml and the vault.\n"
+            "A gotcha about Hindsight and qmd indexing.\n",
+        )
+        _write(self.vault, "work/active/Bridge.md", "# Bridge\n\nThe vault and Hindsight bridge sync.\n")
+        _write(self.vault, "agent-memory/hindsight/index.md", "---\ngenerated: hindsight\n---\n# Snapshot\n")
+        _write(self.vault, "templates/Note.md", "# Template\n")
+        _write(self.vault, "brain/Private.md", "---\nhindsight: off\n---\n# Private\nsecret plan words\n")
+        _write(self.vault, "notes/api_key.md", "# Not for prompts\nHindsight recall must skip this\n")
+        self.layer = vl.VaultLayer(self.vault, recall_notes=3, recall_chars=200)
+        os.environ["OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"] = "0"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_scan_counts_and_flags(self) -> None:
+        notes = {n.path: n for n in self.layer.scan(include_generated=True)}
+        self.assertIn("Home.md", notes)
+        self.assertTrue(notes["agent-memory/hindsight/index.md"].generated)
+        self.assertTrue(notes["brain/Private.md"].hindsight_off)
+        self.assertTrue(notes["notes/api_key.md"].secret)
+        self.assertNotIn("templates/Note.md", notes)
+        self.assertFalse(notes["brain/Key Decisions.md"].generated)
+
+    def test_recall_ranks_relevant_note_first_and_skips_generated_private_secret(self) -> None:
+        hits = self.layer.recall("keep the 2027 RM1M goal committed")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["path"], "brain/Key Decisions.md")
+        paths = {h["path"] for h in self.layer.recall("Hindsight vault bridge snapshot secret api_key")}
+        self.assertNotIn("agent-memory/hindsight/index.md", paths)
+        self.assertNotIn("brain/Private.md", paths)
+        self.assertNotIn("notes/api_key.md", paths)
+
+    def test_recall_empty_for_unrelated_query(self) -> None:
+        self.assertEqual(self.layer.recall("banana zebra xylophone"), [])
+
+    def test_excerpt_is_bounded(self) -> None:
+        hits = self.layer.recall("gotcha hindsight qmd")
+        self.assertTrue(hits)
+        self.assertLessEqual(len(hits[0]["excerpt"]), 220)
+
+    def test_get_by_title_path_and_ambiguous(self) -> None:
+        self.assertEqual(self.layer.get("Key Decisions")["path"], "brain/Key Decisions.md")
+        self.assertEqual(self.layer.get("brain/Key Decisions.md")["path"], "brain/Key Decisions.md")
+        self.assertIn("error", self.layer.get("does-not-exist"))
+        self.assertIn("# Gotchas", self.layer.get("Gotchas")["body"])
+
+    def test_multi_get(self) -> None:
+        out = self.layer.multi_get(["Home", "Bridge"])
+        self.assertEqual(out["notes"]["Home"]["path"], "Home.md")
+        self.assertEqual(out["notes"]["Bridge"]["path"], "work/active/Bridge.md")
+
+    def test_write_create_append_replace(self) -> None:
+        res = self.layer.write_note("New Idea", "First line about widgets.", tags=["idea"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["path"], "notes/new-idea.md")
+        text = (self.vault / "notes/new-idea.md").read_text(encoding="utf-8")
+        self.assertIn("# New Idea", text)
+        self.assertIn("tags: [idea]", text)
+        # create again refuses
+        again = self.layer.write_note("New Idea", "dup")
+        self.assertIn("error", again)
+        self.assertIn("already exists", again["error"])
+        # append
+        app = self.layer.write_note("New Idea", "Second line.", mode="append")
+        self.assertTrue(app["ok"])
+        body = (self.vault / "notes/new-idea.md").read_text(encoding="utf-8")
+        self.assertIn("First line about widgets.", body)
+        self.assertIn("Second line.", body)
+        # replace keeps frontmatter
+        rep = self.layer.write_note("New Idea", "Replaced body only.", mode="replace")
+        self.assertTrue(rep["ok"])
+        body = (self.vault / "notes/new-idea.md").read_text(encoding="utf-8")
+        self.assertIn("Replaced body only.", body)
+        self.assertNotIn("Second line.", body)
+        self.assertIn("created:", body)
+
+    def test_write_refuses_generated_and_unsafe_paths(self) -> None:
+        gen = self.layer.write_note("Snapshot", "x", path="agent-memory/hindsight/index.md", mode="replace")
+        self.assertIn("error", gen)
+        esc = self.layer.write_note("x", "y", path="../../etc/passwd.md")
+        self.assertIn("error", esc)
+        dot = self.layer.write_note("x", "y", path=".obsidian/x.md")
+        self.assertIn("error", dot)
+
+    def test_written_note_becomes_recallable(self) -> None:
+        self.layer.write_note("Quokka Migration", "The quokka migration happens in spring at the river.", folder="brain")
+        hits = self.layer.recall("when does the quokka migration happen")
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["path"], "brain/quokka-migration.md")
+
+    def test_status_and_standup(self) -> None:
+        st = self.layer.status()
+        self.assertEqual(Path(st["vault_dir"]), self.vault)
+        self.assertGreaterEqual(st["notes"], 4)
+        self.assertGreaterEqual(st["generated_notes"], 1)
+        standup = self.layer.standup()
+        self.assertIn("Active Work", standup)
+        self.assertIn("Bridge", standup)
+
+    def test_search_tool_includes_generated_but_hides_secret(self) -> None:
+        hits = self.layer.search("snapshot hindsight", limit=10)
+        paths = {h["path"] for h in hits}
+        self.assertIn("agent-memory/hindsight/index.md", paths)
+        hits = self.layer.search("api_key secret", limit=10)
+        self.assertNotIn("notes/api_key.md", {h["path"] for h in hits})
+
+    def test_frontmatter_split(self) -> None:
+        fm, body, had = vl.split_frontmatter("---\nhindsight: off\ntags: [a, b]\n---\n# Title\nBody\n")
+        self.assertTrue(had)
+        self.assertEqual(fm["hindsight"], "off")
+        self.assertEqual(fm["tags"], ["a", "b"])
+        self.assertTrue(body.startswith("# Title"))
+
+
+if __name__ == "__main__":
+    unittest.main()

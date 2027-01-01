@@ -1,0 +1,13 @@
+name: obsidian-hindsight
+version: "1.0.0"
+description: "Unified Hermes memory provider: Hindsight (automatic working memory) + the Obsidian vault (deliberate, user-curated notes) as one memory layer alongside built-in MEMORY.md/USER.md."
+author: "hermes-ultimate-coding"
+license: "MIT"
+type: "plugin"
+entry: "__init__.py"
+
+requires_env: []
+
+provides_tools: []
+provides_hooks: []
+provides_middleware: []

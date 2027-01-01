@@ -319,7 +319,8 @@ fi
 # are retained to Hindsight, Hindsight's memory is projected back into the vault
 # as generated notes, and edits to generated notes are captured as corrections.
 # The script lives at ~/.hermes/bin and runs from a 3-minute user timer; the
-# hermes-vault plugin also spawns one detached sync at session start.
+# obsidian-hindsight memory provider also spawns one detached sync at session
+# start and session end (the legacy hermes-vault task plugin is disabled).
 say ""
 say "[3d] vault <-> Hindsight bridge"
 BRIDGE_SRC="$SELF_DIR/vault_hindsight_bridge.py"

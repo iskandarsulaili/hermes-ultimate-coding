@@ -4,6 +4,12 @@ Status: COMPLETE, LIVE (2026-12-31)
 Owner: Hermes Agent, hermes-ultimate-coding
 Rule: tick a box only when its proof is run and written beside it.
 
+> Update 2027-01-01: the Obsidian vault is now wired as a memory provider layer
+> (provider `obsidian-hindsight`: prompt block, per-turn vault recall, vault tools
+> incl. `vault_write`, session-boundary bridge sync). The legacy `hermes-vault`
+> task plugin is disabled and opted out. The bridge itself (this checklist) is
+> unchanged. See `docs/OBSIDIAN_HINDSIGHT_PROVIDER_CHECKLIST.md`.
+
 ## 0. Goal
 
 Make the Obsidian vault (`/home/lot399/vault`, QMD collection `hermes-vault`) and

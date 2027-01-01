@@ -1,0 +1,197 @@
+# Obsidian + Hindsight unified memory provider checklist
+
+Status: COMPLETE, LIVE (2027-01-01)
+Owner: Hermes Agent, hermes-ultimate-coding
+Rule: tick a box only when its proof is run and written beside it.
+
+## 0. Goal
+
+Wire the Obsidian vault the same way Hindsight is wired: as a Hermes memory
+provider that is part of the turn lifecycle (system prompt block, per-turn
+recall, tools), not only a task plugin whose tools the model has to remember to
+call. Hindsight and Obsidian must run together as an addition to built-in memory
+(MEMORY.md / USER.md), which is never replaced.
+
+Constraint found in Hermes core (`agent/memory_provider.py`,
+`agent/memory_manager.py`): **only ONE external memory provider may be
+registered at a time** (`memory.provider`). Two separate provider plugins
+cannot both be active. The design therefore composes both layers inside one
+provider plugin, `obsidian-hindsight`, without touching Hermes core.
+
+## 1. Architecture
+
+Three memory layers, one active external provider:
+
+| Layer | Role | Written by | Read by |
+| --- | --- | --- | --- |
+| Built-in MEMORY.md / USER.md | constitution / standing rules | memory tool | injected every turn (core) |
+| Hindsight bank `hermes` (127.0.0.1:9177) | automatic working memory: facts extracted per turn, dedupe, dates, contradictions | provider `sync_turn` (delegated), `on_memory_write` mirror, bridge vault-document ingest | provider `prefetch` (delegated), `hindsight_*` tools |
+| Obsidian vault `/home/lot399/vault` | deliberate, user-curated memory: decisions, gotchas, project notes, long-form | the user in Obsidian, `vault_write`, the bridge's generated projection | provider `prefetch` vault recall, vault map in the system prompt, `vault_*` tools |
+
+Authority order stated to the model in the vault block: built-in memory rules
+first, then vault notes the user wrote or curated, then Hindsight observations.
+
+`obsidian-hindsight` is a user memory-provider plugin
+(`~/.hermes/plugins/obsidian-hindsight`, source in
+`hermes-ultimate-coding/plugins/obsidian-hindsight`). It delegates every
+Hindsight-specific call to the installed `hindsight` provider, loaded through
+Hermes' own `plugins.memory.load_memory_provider("hindsight", register_skills=False)`;
+it never reimplements Hindsight.
+
+### Per-turn lifecycle
+
+| Hook | Hindsight side | Vault side |
+| --- | --- | --- |
+| `system_prompt_block` | delegated block + session context | vault map: path, layout, authored notes with dates, authority rule, tool guidance (built once per session) |
+| `prefetch(query)` | `inner.prefetch` (warmed recall, its own timeout) | fresh file scan + BM25 rank, top 3 notes (configurable), 480-char excerpts, injected first |
+| `recall_status` | inner count | combined label `Hindsight + Obsidian`, count = inner + vault hits; `Obsidian` when Hindsight is silent |
+| `sync_turn` | `inner.sync_turn` (auto-retain, batching, async ops) | no per-turn write: the bridge ingests notes and projects Hindsight, deliberate notes come from `vault_write` |
+| `on_memory_write` | `inner.on_memory_write` (mirror built-in memory) | — |
+| `on_session_switch` / `on_pre_compress` / `on_turn_start` / `on_delegation` / `on_session_end` / `shutdown` | forwarded where the inner provider implements them; checkpoint API version mirrored (`2`) | `on_session_end` spawns a bridge sync so the session's memories project into the vault promptly |
+| `initialize` | `inner.initialize(session_id, **kwargs)` | bridge sync spawn (detached, debounced 20 s) |
+| tools | `hindsight_retain`, `hindsight_recall`, `hindsight_reflect`, `hindsight_search_pages`, `hindsight_read_page`, `hindsight_list_pages` (delegated) | `vault_search`, `vault_get`, `vault_multi_get`, `vault_write`, `vault_reindex`, `vault_status`, `vault_standup` + `/vault` slash command |
+| bridge | — | `~/.hermes/bin/vault_hindsight_bridge.py sync --quiet` at session start, session end, after `vault_write` / `vault_reindex` (debounce via `status.json` last sync) |
+
+Failure isolation: if the Hindsight plugin is missing or the daemon is down the
+provider runs vault-only (vault map, vault recall, vault tools still work,
+`recall_status` reports `Obsidian`); if the vault is missing Hindsight still
+works. Neither side raises into the agent loop.
+
+### What the vault layer reads and skips
+
+* Reads markdown files under the vault root by walking the tree; parses the
+  small YAML frontmatter subset (`title`, `tags`, `hindsight`, `generated`, `id`).
+* Skips dot-directories (`.obsidian`, `.git`), `node_modules`, `templates/`.
+* For **automatic recall** it also skips bridge-generated notes
+  (`agent-memory/hindsight/**`, they duplicate the Hindsight recall), notes with
+  `hindsight: off`, and notes that look like secrets (same patterns as the
+  bridge: `_SECRET_NAME_RE`, `_SECRET_SUFFIXES`, `_SECRET_CONTENT_RE`).
+* `vault_search` searches generated notes too (labelled `generated: true`) and
+  hides secret-looking notes unless `include_private`.
+
+### Write safety (`vault_write`)
+
+* Default target `notes/<slug>.md`; explicit `folder` or `path` allowed.
+* Refuses path traversal / absolute paths / dot-directories / anything outside
+  the vault (resolved path must stay under the vault root).
+* Refuses `agent-memory/hindsight/**` and any note whose frontmatter is
+  `generated: hindsight`: those are bridge-owned, and editing them in Obsidian
+  is the user-correction channel the bridge records; an agent write there would
+  launder an agent edit as a user correction.
+* Modes: `create` (fails if exists), `append`, `replace` (keeps frontmatter,
+  refreshes `updated:`). Atomic write (temp file in the same folder + `fsync` +
+  `os.replace`).
+
+## 2. Wiring changes made (2027-01-01)
+
+- [x] New plugin `plugins/obsidian-hindsight/` in the pack repo, synced to
+      `~/.hermes/plugins/obsidian-hindsight` (diff -rq clean, `__pycache__` excluded).
+      Files: `__init__.py`, `vault_layer.py`, `plugin.yaml`, `README.md`, `tests/`.
+- [x] `memory.provider: obsidian-hindsight` (`hermes config set`, comment-preserving;
+      backup `~/.hermes/config.yaml.bak-before-obsidian-hindsight-20270101-194503`).
+- [x] `hermes plugins disable hermes-vault` — the legacy QMD task plugin is no
+      longer the Obsidian integration (it had registered 6 `vault_*` tools as
+      registry tools the model had to choose to call). Hermes also removed
+      `vault` from `platform_toolsets` for cli/discord.
+- [x] `hermes-vault` added to `~/.hermes/state/pack-plugins-optout` so
+      `tools/enable-pack-plugins.sh` (run by `survive.sh`) does not re-enable it.
+- [x] `obsidian-hindsight` enabled in `plugins.enabled` by
+      `tools/enable-pack-plugins.sh` (visible in `hermes plugins list`).
+      Hermes classifies it `exclusive` (memory-provider markers), so the general
+      plugin manager never imports it; activation is only via `memory.provider`.
+- [x] `hermes memory status` → `Provider: obsidian-hindsight`, `Status: available`,
+      `obsidian-hindsight ... ← active`.
+- [x] `hermes plugins validate ~/.hermes/plugins/obsidian-hindsight` → passed
+      (one informational warning: `plugins.memory` is a private core import per
+      catalog rule 9; it is the sanctioned loader seam the agent itself uses).
+- [x] Pack completeness gate: `bash tools/verify-pack-completeness.sh --quiet`
+      → `PACK COMPLETE — 21 plugins, 183 declared tools, all checks passed`
+      (`tools/sync_plugin_capabilities.py --only obsidian-hindsight` wrote the
+      empty `provides_*` lists; a memory provider registers no general tools,
+      its tools come from the `MemoryProvider` instance).
+
+## 3. Verification (run 2027-01-01)
+
+Unit tests (24, stdlib unittest, temp vault + fake inner provider):
+
+    cd ~/hermes-ultimate-coding/plugins/obsidian-hindsight
+    "$(bash ~/hermes-ultimate-coding/tools/hermes-runtime-python.sh)" -m unittest discover -s tests
+    -> Ran 24 tests ... OK
+
+Covers: scan/skip rules, recall ranking + skip generated/off/secret, empty recall
+for unrelated queries, excerpt bound, get by title/path/ambiguous, multi-get,
+write create/append/replace, refusal of generated/escaping/dot paths, written
+note becomes recallable, status/standup, frontmatter split; provider: both blocks
+in the system prompt + vault map, prefetch merges vault first then Hindsight,
+combined recall status counting, vault-only status, queue_prefetch/sync_turn
+delegation, tool schema union (13 names), tool routing, generated refusal via
+tool, status tool, hook delegation (incl. `require_checkpoint=True` →
+`checkpointed`), vault-only mode when Hindsight is absent (7 tools, no Hindsight
+block, `Obsidian` status, no-ops safe, checkpoint raises when required), shutdown.
+
+Real Hermes MemoryManager path (runtime python, real config + real daemon):
+
+    configured provider: obsidian-hindsight
+    registered providers: ['obsidian-hindsight']
+    initialize_for_agent: True 1.30s
+    system prompt block chars: 2650 | has Hindsight: True | has Vault: True
+    tools (13): hindsight_retain, hindsight_recall, hindsight_reflect,
+      hindsight_search_pages, hindsight_read_page, hindsight_list_pages,
+      vault_search, vault_get, vault_multi_get, vault_write, vault_reindex,
+      vault_status, vault_standup
+    prefetch: 0.93s chars=24441 vault=True hindsight=True
+    recall indicator: 💭 Hindsight + Obsidian — recalled 132 memories
+    handle_tool_call vault_search("hindsight bridge") -> 3 hits, first
+      work/active/Vault Hindsight Bridge.md
+
+Real CLI session (`hermes -z "Reply with exactly: OK"` → `OK`):
+
+    agent.log: Memory provider 'obsidian-hindsight' registered (13 tools)
+    agent.log: obsidian-hindsight initialized: vault=/home/lot399/vault,
+               hindsight=HindsightMemoryProvider (checkpoint api v2)
+    agent.log: Memory provider 'obsidian-hindsight' activated
+
+Tool call through the real agent loop (`hermes -z "Use your vault_search tool
+with query 'Hindsight bridge' and reply with just the first result path."`):
+
+    answer: work/active/Vault Hindsight Bridge.md
+
+Bridge sync spawned by the provider (vault-hindsight-bridge.log):
+
+    19:49:56 sync done in 0.12s ... ok true     (session start, provider spawn)
+    19:51:51 sync done in 0.13s ... ok true     (session end, provider spawn)
+    (3-minute timer syncs continue every :36)
+
+## 4. Operational notes
+
+* Env knobs (see README): `OBSIDIAN_HINDSIGHT_RECALL_NOTES` (3),
+  `OBSIDIAN_HINDSIGHT_RECALL_CHARS` (480), `OBSIDIAN_HINDSIGHT_RECALL_MIN_RATIO`
+  (0.25), `OBSIDIAN_HINDSIGHT_WRITE_FOLDER` (notes),
+  `OBSIDIAN_HINDSIGHT_BRIDGE_SYNC` (1), `OBSIDIAN_HINDSIGHT_BRIDGE_DEBOUNCE` (20 s),
+  `OBSIDIAN_HINDSIGHT_BRIDGE_SCRIPT`, vault root via `HERMES_VAULT_DIR`
+  (already in `~/.hermes/.env`) or `~/vault`.
+* The `hindsight` provider plugin must stay installed: it is the engine this
+  provider delegates to. `hermes plugins install hindsight` restores it; if it
+  is missing the provider logs and runs vault-only.
+* Revert: `hermes config set memory.provider hindsight` (or leave
+  `obsidian-hindsight`); `hermes plugins enable hermes-vault` and remove
+  `hermes-vault` from `~/.hermes/state/pack-plugins-optout` to return to the old
+  QMD task plugin.
+* Bridge sync is triggered by the provider at session boundaries (the
+  hermes-vault plugin's old session-start hook is gone with the disabled plugin);
+  the 3-minute `hermes-vault-bridge.timer` is unchanged and still the backstop.
+
+## 5. Known limits (by design)
+
+* One external provider at a time is a Hermes core rule; this plugin is the
+  single slot and composes both layers. A second external provider cannot be
+  added without a core change.
+* Vault recall is lexical (BM25-style) over the note files, not semantic: it is
+  millisecond-fast, always fresh, and needs no QMD/embedding model. QMD hybrid
+  search remains available through `vault_reindex` / qmd itself for manual use.
+* Generated notes under `agent-memory/hindsight/` are never injected as vault
+  hits (they would duplicate Hindsight recall); Hindsight recall covers them.
+* No automatic per-turn note writing: Hindsight already retains every turn; the
+  vault is the deliberate surface (user edits + explicit `vault_write`).
+* The `/vault` slash command resolves the vault from the process env; the
+  provider's own tools use the provider's bound vault dir (per profile).
