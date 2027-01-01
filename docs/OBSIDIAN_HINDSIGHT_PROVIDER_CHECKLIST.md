@@ -570,3 +570,30 @@ LOCK_FILE ~/.hermes/state/obsidian-hindsight/write.lock, WRITE_FOLDER notes,
 BRIDGE_SYNC 1, BRIDGE_DEBOUNCE 20, BRIDGE_SCRIPT ~/.hermes/bin/vault_hindsight_bridge.py.
 Vault git snapshots every 15 min (06:06, 06:21, 06:36 latest); bridge-generated files
 pending in the working tree are captured by the next snapshot.
+
+## 17. Adversarial sweep round 11 (2027-01-02, fresh-machine duplicate vault toolset)
+
+1. Fresh-machine wiring gap: the pack's old hermes-vault task plugin registers the same
+   tool names the obsidian-hindsight memory provider now provides (vault_search, vault_get,
+   vault_multi_get, vault_status, vault_standup, vault_write, vault_reindex). On this box
+   hermes-vault was disabled by hand (plugins opt-out), but nothing in the installer or the
+   enable script would have kept it off on a fresh machine: install Step 5b enables every
+   pack plugin and Step 5c then selects obsidian-hindsight as the provider, leaving two
+   vault_* registrations.
+   FIX: tools/enable-pack-plugins.sh reads memory.provider and skips hermes-vault with
+   "hermes-vault skipped (superseded by memory.provider=obsidian-hindsight)"; install Step 5c
+   additionally records hermes-vault in ~/.hermes/state/pack-plugins-optout and runs
+   hermes plugins disable hermes-vault when the provider is obsidian-hindsight. Sandbox
+   test: provider obsidian-hindsight -> skipped, exit 0; provider hindsight -> "would
+   enable: hermes-vault", exit 1. Live --check prints the skip line and 109 enabled names.
+2. Real-session proof with the installed code: hermes -z "Reply with exactly: OK" returned
+   OK at 06:47:19; agent.log shows "Memory provider 'obsidian-hindsight' registered (13
+   tools)", "obsidian-hindsight initialized: vault=/home/lot399/vault, hindsight=
+   HindsightMemoryProvider (checkpoint api v2)" and "Connected to embedded Hindsight
+   daemon at http://127.0.0.1:9177". This is the round-9 installed code loaded by a fresh
+   CLI process (the long-lived gateway PID 1433720 still waits for idle; the other live
+   session, the GPU benchmark task, was at 45 min / 65 API calls).
+3. hermes memory status: Built-in MEMORY.md/USER.md injection enabled, provider
+   obsidian-hindsight installed and available. Bridge unit tests 13 pass (unittest, system
+   python); plugin tests 50 pass; bridge copy in ~/.hermes/bin identical to tools/;
+   bridge and vault-index timers enabled.

@@ -86,6 +86,24 @@ ENABLED="$(enabled_names)"
 OPTED_OUT=""
 [ -f "$OPT_OUT" ] && OPTED_OUT="$(grep -vE '^[[:space:]]*(#|$)' "$OPT_OUT" 2>/dev/null)"
 
+# The active memory provider, read from the same config.yaml (top-level `memory:` ->
+# `provider:`). Used to skip pack plugins whose tools the provider already supplies.
+memory_provider() {
+    awk '
+        /^memory:[[:space:]]*$/ { in_mem = 1; next }
+        in_mem && /^[A-Za-z_]/ { in_mem = 0 }
+        in_mem && /^[[:space:]]+provider:[[:space:]]*/ {
+            sub(/^[[:space:]]+provider:[[:space:]]*/, "")
+            sub(/[[:space:]]+#.*$/, "")
+            gsub(/["'\'']/, "")
+            gsub(/[[:space:]]+$/, "")
+            print
+            exit
+        }
+    ' "$CONFIG"
+}
+PROVIDER="$(memory_provider)"
+
 MISSING=()
 # Only plugins this pack ships. Iterating the INSTALLED directory would also
 # act on plugins from other sources (a catalog install lives in the same place),
@@ -96,6 +114,14 @@ for src in "$REPO"/plugins/*/; do
     [ -d "$PLUGIN_DIR/$name" ] || continue          # not installed yet
     [ -f "$PLUGIN_DIR/$name/plugin.yaml" ] || continue
     is_enabled "$name" && continue
+    # hermes-vault registers the same vault_* tool names the obsidian-hindsight memory
+    # provider registers (vault_search, vault_get, ...). With that provider active the
+    # old plugin would double-register the same tools against a different index, so it
+    # stays off automatically on a fresh machine.
+    if [ "$name" = "hermes-vault" ] && [ "$PROVIDER" = "obsidian-hindsight" ]; then
+        say "  - hermes-vault skipped (superseded by memory.provider=obsidian-hindsight)"
+        continue
+    fi
     if printf '%s\n' "$OPTED_OUT" | grep -Fxq "$name"; then
         say "  - $name skipped (in $OPT_OUT)"
         continue

@@ -171,6 +171,18 @@ if command -v hermes >/dev/null 2>&1; then
     else
         info "  memory.provider is '$CUR_PROVIDER' — left unchanged"
     fi
+    # With obsidian-hindsight as the provider, the pack's old hermes-vault plugin would
+    # register the same vault_* tool names a second time. Keep it disabled and record the
+    # opt-out so the enable step (5b here, and survive.sh on every boot) skips it.
+    if [ "$(hermes config get memory.provider 2>/dev/null | tail -1 | tr -d '[:space:]')" = "obsidian-hindsight" ]; then
+        OPT_OUT_FILE="$HOME/.hermes/state/pack-plugins-optout"
+        mkdir -p "$(dirname "$OPT_OUT_FILE")" 2>/dev/null || true
+        if ! grep -qx "hermes-vault" "$OPT_OUT_FILE" 2>/dev/null; then
+            printf 'hermes-vault\n' >> "$OPT_OUT_FILE"
+        fi
+        hermes plugins disable hermes-vault >/dev/null 2>&1 || true
+        info "  hermes-vault plugin kept off (its vault_* tools are served by the obsidian-hindsight provider)"
+    fi
 fi
 
 
