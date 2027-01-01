@@ -243,6 +243,26 @@ class VaultLayerHardeningTest(unittest.TestCase):
         self.assertEqual(vl._slugify(""), "note")
         self.assertEqual(vl._slugify("Plain Title"), "plain-title")
 
+    def test_append_by_title_resolves_existing_note_with_spaces(self) -> None:
+        target = self.vault / "work" / "active" / "Obsidian Hindsight Memory Provider.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# Obsidian Hindsight Memory Provider\n\nfirst\n", encoding="utf-8")
+        res = self.layer.write_note("Obsidian Hindsight Memory Provider", "second", mode="append")
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(res["path"], "work/active/Obsidian Hindsight Memory Provider.md")
+        self.assertFalse(res["created"])
+        self.assertIn("second", target.read_text(encoding="utf-8"))
+        res2 = self.layer.write_note("Obsidian Hindsight Memory Provider.md", "third", mode="append")
+        self.assertEqual(res2["path"], "work/active/Obsidian Hindsight Memory Provider.md")
+        self.assertEqual(res2["title"], "Obsidian Hindsight Memory Provider")
+        res3 = self.layer.write_note("obsidian_hindsight_memory_provider", "fourth", mode="append")
+        self.assertEqual(res3["path"], "work/active/Obsidian Hindsight Memory Provider.md")
+        dup = [n for n in self.layer.scan() if "hindsight memory provider" in n.path.lower()]
+        self.assertEqual(len(dup), 1)
+        res4 = self.layer.write_note("Obsidian Hindsight Memory Provider", "dup", mode="create")
+        self.assertIn("already exists", res4.get("error", ""))
+        self.assertIn("work/active/Obsidian Hindsight Memory Provider.md", res4["error"])
+
     def test_write_refuses_dot_path_segment(self) -> None:
         res = self.layer.write_note("Hidden", "x", path="notes/.hidden.md")
         self.assertIn("error", res)

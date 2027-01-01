@@ -286,6 +286,13 @@ def tokenize(text: str) -> List[str]:
     return out
 
 
+def _norm_title(text: str) -> str:
+    value = (text or "").strip().lower()
+    if value.endswith(".md"):
+        value = value[:-3].strip()
+    return re.sub(r"[\s_\-]+", " ", value).strip()
+
+
 def _slugify(text: str, max_len: int = 80) -> str:
     raw = (text or "").lower()
     slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
@@ -685,6 +692,17 @@ class VaultLayer:
                     except OSError:
                         pass
 
+    def _find_by_title(self, title: str) -> List[Note]:
+        """Existing notes whose title or file stem matches *title* (case, spacing and .md insensitive)."""
+        key = _norm_title(title)
+        if not key:
+            return []
+        hits = []
+        for note in self.scan(include_generated=True):
+            if _norm_title(note.title) == key or _norm_title(Path(note.path).stem) == key:
+                hits.append(note)
+        return hits
+
     def write_note(
         self,
         title: str,
@@ -705,6 +723,11 @@ class VaultLayer:
         title = (title or "").strip()
         if not title:
             return {"error": "title is required"}
+        # A title that ends in .md (a filename pasted as the title) must not become a second,
+        # slug-suffixed note next to the real one: strip it and match existing notes by title.
+        title_clean = title[:-3].strip() if title.lower().endswith(".md") else title
+        if not title_clean:
+            return {"error": "title is required"}
         body_in = (content or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
         if not body_in.strip():
             return {"error": "content is required"}
@@ -712,7 +735,21 @@ class VaultLayer:
             rel = path.strip().replace("\\", "/").lstrip("/")
         else:
             dirname = (folder or self.write_folder or DEFAULT_WRITE_FOLDER).strip().strip("/")
-            rel = f"{dirname}/{_slugify(title)}.md"
+            matches = self._find_by_title(title_clean)
+            if len(matches) > 1:
+                return {"error": (
+                    f"title {title_clean!r} matches several notes: "
+                    + ", ".join(m.path for m in matches[:6]) + "; pass path to choose one"
+                )}
+            if len(matches) == 1:
+                if mode == "create":
+                    return {"error": (
+                        f"note already exists: {matches[0].path} (title {title_clean!r}). "
+                        "Use mode 'append' to add to it or 'replace' to rewrite it."
+                    )}
+                rel = matches[0].path
+            else:
+                rel = f"{dirname}/{_slugify(title_clean)}.md"
         if not rel.lower().endswith(".md"):
             rel += ".md"
         # refuse anything that escapes the vault or targets machine-managed trees
@@ -760,13 +797,13 @@ class VaultLayer:
                 else:
                     body = body_in + "\n"
                     if not any(_H1_RE.match(line) for line in body.splitlines()[:5]):
-                        body = f"# {title}\n\n{body}"
+                        body = f"# {title_clean}\n\n{body}"
                 created = False
                 fm_origin = str(existing.frontmatter.get("origin") or "").strip().lower()
                 origin = "agent" if fm_origin in ("hermes-agent", "agent") else "user"
             else:
                 fm_lines = [
-                    "---", f"title: {_yaml_scalar(title)}", f"created: {today}", f"updated: {today}",
+                    "---", f"title: {_yaml_scalar(title_clean)}", f"created: {today}", f"updated: {today}",
                     "origin: hermes-agent",
                 ]
                 if tags:
@@ -776,7 +813,7 @@ class VaultLayer:
                 fm_lines.append("---")
                 body = body_in + "\n"
                 if not any(_H1_RE.match(line) for line in body.splitlines()[:5]):
-                    body = f"# {title}\n\n{body}"
+                    body = f"# {title_clean}\n\n{body}"
                 created = True
                 origin = "agent"
             text = "\n".join(fm_lines) + "\n" + body.rstrip("\n") + "\n"
@@ -810,7 +847,7 @@ class VaultLayer:
         result: Dict[str, Any] = {
             "ok": True,
             "path": rel,
-            "title": title,
+            "title": title_clean,
             "mode": mode,
             "created": created,
             "origin": origin,

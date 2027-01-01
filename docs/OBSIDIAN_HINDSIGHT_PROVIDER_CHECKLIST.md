@@ -427,3 +427,38 @@ Tests: 43 unit tests pass.
 4. _vault_tool wraps every vault tool in try/except returning a JSON error string; bridge CLI
    accepts --vault (spawn argument matches argparse).
 5. 45 unit tests pass.
+
+## 12. Adversarial sweep round 6 (2027-01-02, live trio check, vault_write duplicate, built-in memory saturation)
+
+1. LIVE E2E found a real vault_write defect: vault_write(mode=append, title="Obsidian
+   Hindsight Memory Provider.md") on the live vault created a SECOND note
+   work/active/obsidian-hindsight-memory-provider-md.md (the slug of the .md-suffixed title)
+   instead of appending to the existing space-named note, so two notes shared one title.
+   FIX: title lookup strips a trailing .md and matches existing notes by title or file stem
+   with case/spacing/underscore/hyphen normalisation (VaultLayer._find_by_title); append and
+   replace without a path resolve to the existing note; create with an existing title refuses
+   and names the path; an ambiguous title lists the candidates and asks for a path. Test
+   added. The duplicate was deleted; the bridge saw the removal and deleted the Hindsight
+   document once its delete operation finished (verified: 14 vault docs, duplicate gone).
+2. The same live call proved the write -> bridge -> Hindsight loop: the new note was retained
+   within about 20 s (552 chars), re-retained after the edit (5304 chars), and the deleted
+   duplicate was removed in Hindsight (sync summary deleted 1; pending deletes emptied).
+3. Built-in memory was saturated: MEMORY.md 439,955/440,000 chars (99.99%) in 453 entries, so
+   the budget rejected new facts. 249 entries described the RAW/rAthena game stack that is
+   absent since the 2026-10-03 reinstall (the first entry already stated this). They were
+   archived to ~/.hermes/memories/MEMORY-ARCHIVE-raw-game-stack.md (261 KB, full text kept,
+   not injected; the lessons live in the skills), leaving MEMORY.md at 183,391 chars (41%);
+   a memory add then succeeded (entry_count 206). Backup: MEMORY.md.bak-consolidate-20270102-061648.
+4. Trio utilisation verified: built-in MEMORY.md/USER.md (authority 1); vault notes
+   (authority 2: 14 notes, 4 generated, bridge ok 14 tracked, pending deletes 0,
+   hindsight_healthy true); Hindsight bank hermes (authority 3: healthy on :9177, 10,694
+   nodes = 2,774 experience + 7,129 observation + 791 world, 346,275 links, 56 documents,
+   14 vault documents, last write 22:17 UTC). Harness prefetch for a vault-relevant query
+   returns BOTH the Hindsight block and the Obsidian vault block in 0.62 s; the provider
+   prompt block states the authority order (built-in > vault > Hindsight); all 13 memory
+   tools (6 hindsight_*, 7 vault_*) are exposed in the live session.
+5. Reload state: the gateway (PID 1433720, 21:30:06) still runs the round-1..3 module because
+   load_plugin_module reuses sys.modules; the pending restart-when-idle is blocked by a stale
+   chat-turn agent; the control-socket reload-plugins reloads the plugin package, not the
+   memory-provider module copy. A service restart was scheduled after this turn's reply.
+6. 46 unit tests pass.
