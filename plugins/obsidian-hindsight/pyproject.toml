@@ -1,0 +1,28 @@
+[project]
+name = "hermes-plugin-obsidian-hindsight"
+version = "1.0.0"
+description = "Hermes Agent memory provider plugin: obsidian-hindsight (Hindsight + Obsidian vault)"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# The provider composes the installed `hindsight` provider, so it needs the same
+# runtime packages that provider declares. Hermes' package manager installs the
+# ACTIVE memory provider's declared dependencies (pm.plugins_state.enabled_selection
+# adds the active provider to the venv member union); declaring them here means an
+# environment rebuilt by `hermes update` keeps hindsight-client / hindsight-embed
+# installed while memory.provider is obsidian-hindsight.
+# Bounds match hindsight's own pyproject: Hermes pins its deps exactly and refuses a
+# plugin whose requirements cannot resolve against them.
+dependencies = [
+    "hindsight-client>=0.10.1,<2",
+    "hindsight-embed>=0.10.3,<2",
+]
+
+# The plugin is loaded from a directory by Hermes, not installed as a distribution.
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
