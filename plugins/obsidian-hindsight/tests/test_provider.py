@@ -319,8 +319,8 @@ class ProviderHardeningTest(unittest.TestCase):
         self.provider.initialize("slow-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
 
     def tearDown(self) -> None:
-        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE",
-                  "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
+        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER",
+                  "OBSIDIAN_HINDSIGHT_LOCK_FILE", "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
             os.environ.pop(k, None)
         self._tmp.cleanup()
 
@@ -423,10 +423,36 @@ class PrefetchEdgesTest(unittest.TestCase):
         self.provider.initialize("edge-1", hermes_home=str(self.vault), platform="cli", agent_context="primary")
 
     def tearDown(self) -> None:
-        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_LOCK_FILE",
-                  "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
+        for k in ("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", "OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER",
+                  "OBSIDIAN_HINDSIGHT_LOCK_FILE", "HERMES_VAULT_DIR", "OBSIDIAN_HINDSIGHT_BRIDGE_SYNC"):
             os.environ.pop(k, None)
         self._tmp.cleanup()
+
+    def test_stuck_inner_prefetch_thread_is_abandoned(self) -> None:
+        import threading
+
+        release = threading.Event()
+
+        class BlockingInner(SlowInner):
+            def __init__(self) -> None:
+                super().__init__(delay=0.0)
+
+            def prefetch(self, query: str, *, session_id: str = "") -> str:
+                self.calls.append(("prefetch", query))
+                release.wait(10.0)
+                return "# Hindsight Memory\nlate fact"
+
+        blocking = BlockingInner()
+        self.provider._inner = blocking
+        os.environ["OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER"] = "5"
+        self.provider.prefetch("payments duitnow", session_id="edge-1")
+        self.assertEqual(sum(1 for c in blocking.calls if c[0] == "prefetch"), 1)
+        self.provider.prefetch("payments duitnow", session_id="edge-1")
+        self.assertEqual(sum(1 for c in blocking.calls if c[0] == "prefetch"), 1)
+        self.provider._inner_prefetch_started -= 100.0
+        self.provider.prefetch("payments duitnow", session_id="edge-1")
+        self.assertEqual(sum(1 for c in blocking.calls if c[0] == "prefetch"), 2)
+        release.set()
 
     def test_prefetch_none_query_is_safe(self) -> None:
         self.inner.delay = 0.05

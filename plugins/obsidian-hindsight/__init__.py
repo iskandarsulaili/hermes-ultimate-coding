@@ -205,6 +205,7 @@ class ObsidianHindsightProvider(MemoryProvider):
         self._inner_tool_names: frozenset = frozenset()
         self._last_vault_hits = 0
         self._inner_prefetch_thread: Optional[threading.Thread] = None
+        self._inner_prefetch_started: float = 0.0
         self._inner_ok_this_turn = True
         self._last_warned: Dict[str, float] = {}
 
@@ -394,6 +395,11 @@ class ObsidianHindsightProvider(MemoryProvider):
             return "", False
         timeout = _env_float("OBSIDIAN_HINDSIGHT_INNER_PREFETCH_TIMEOUT", 4.0)
         timeout = max(0.5, min(timeout, 6.0))
+        # A thread that never returns (e.g. a hung socket inside the inner provider) would
+        # otherwise keep every later turn on the busy path (vault only, never Hindsight again).
+        # Past this age it is abandoned and a fresh one is started.
+        stuck_after = _env_float("OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER", 90.0)
+        stuck_after = max(5.0, min(stuck_after, 600.0))
         box: Dict[str, Any] = {}
 
         def _run() -> None:
@@ -407,14 +413,24 @@ class ObsidianHindsightProvider(MemoryProvider):
         # reports is_alive() False, so starting it outside would let a second caller claim too.
         with self._lock:
             prev = self._inner_prefetch_thread
+            busy, abandoned = False, False
             if prev is not None and prev.is_alive():
-                busy = True
-                thread = None
-            else:
-                busy = False
+                age = time.monotonic() - (self._inner_prefetch_started or 0.0)
+                if age < stuck_after:
+                    busy = True
+                    thread = None
+                else:
+                    abandoned = True
+            if not busy:
                 thread = threading.Thread(target=_run, name="obsidian-hindsight-inner-prefetch", daemon=True)
                 self._inner_prefetch_thread = thread
+                self._inner_prefetch_started = time.monotonic()
                 thread.start()
+        if abandoned:
+            self._warn_once(
+                "inner-stuck",
+                f"obsidian-hindsight: Hindsight prefetch thread still running after {stuck_after:.0f}s; started a fresh one",
+            )
         if busy:
             try:
                 inner.queue_prefetch(query, session_id=session_id)

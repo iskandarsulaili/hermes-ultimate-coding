@@ -529,3 +529,24 @@ Tests: 43 unit tests pass.
    turn listed as an active agent, so the restart-when-idle is expected to fire right after
    this turn ends (loads rounds 4 to 8).
 6. 49 unit tests pass.
+
+## 15. Adversarial sweep round 9 (2027-01-02, restart blocker diagnosed, stuck inner-prefetch abandon)
+
+1. The pending restart had not fired because the gateway was waiting on ANOTHER live session:
+   the control verb active-work showed a second chat agent (session local-05a8f2e9..., elapsed
+   34 min, 54 API calls, idle 8.9 s, current tool terminal) from a second CLI process (pid
+   2371694, session 20270102_060130_23e840, title "You are optimizing and benchmarking a
+   local AI..."). The journal line "Restart still waiting after 1800s; live work is NOT
+   interrupted" is the same fact: the restart-when-idle is armed and will fire at the first
+   idle window after that turn ends. Forcing it would interrupt that live work, so it is
+   left armed. Diagnosis path: hermes gateway status, journalctl, and
+   query_gateway_control(home, "active-work") which returns each agent's elapsed_s and idle_s.
+2. Robustness hole closed: a Hindsight prefetch thread that never returns (hung socket inside
+   the inner provider) would have stayed alive forever, so every later prefetch took the busy
+   path (queue_prefetch only) and the composed provider would return vault-only results for
+   the rest of the process. New env knob OBSIDIAN_HINDSIGHT_INNER_STUCK_AFTER (default 90 s,
+   clamped 5-600 s): a thread older than that is abandoned (daemon) and a fresh prefetch
+   starts, with one warning. Test added: blocking inner gives 1 prefetch on the first call,
+   stays at 1 on a second call while young, and starts a second prefetch once the recorded
+   start is aged past the limit.
+3. 50 unit tests pass.
