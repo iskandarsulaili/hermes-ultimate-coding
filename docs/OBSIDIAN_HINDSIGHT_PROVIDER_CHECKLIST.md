@@ -673,3 +673,23 @@ vault and Hindsight bank while each keeps its own native rules.
    ~/.codex/config.toml identical.
 4. Gateway still runs PID 1433720 (started 2027-01-01 21:30:06) with its restart waiting
    on the other live session (checked 07:17).
+
+## 21. Adversarial sweep round 14 (2027-01-02, resolver staleness, redaction proof, backup coverage)
+
+1. _resolve_python.sh read its cached path before facts.json, so a hermes update that
+   rotates the environment could keep pointing at the old interpreter while the old dir
+   still existed. Reordered: facts.json (0.04 s) first, cache only as fallback. Verified
+   0.04 s and launcher smoke (launch.sh claude memory_status: 15 notes, hindsight ok).
+2. Redaction proved end-to-end: a SessionEnd hook fed a transcript containing
+   sk-live-abcdefgh12345678 and password=hunter2; the retained Hindsight text contains
+   neither (recall check leaked=False), the extracted fact only says two secret values
+   were present. The probe document was deleted afterwards.
+3. Backup coverage gap: box_backup.sh's hermes-and-ssh tar did not include the Claude Code
+   and Codex wiring (~/.claude.json MCP entries, ~/.claude/settings.json hooks,
+   ~/.claude/.credentials.json, ~/.codex/config.toml, ~/.codex/AGENTS.md, ~/.codex/auth.json)
+   nor ~/.hermes/state/pack-plugins-optout and shared-memory-python.txt. Added to the tar
+   list and verified with a dry tar listing (all 8 entries present). The box_backup.sh
+   edit stays uncommitted with the repo's other pending changes.
+4. Vault fallback: running the hooks with HERMES_VAULT_DIR unset still resolves ~/vault
+   (session-start returns the 14-note map, 15th note documented); hook latency unchanged
+   (prompt 2.45 s, Hindsight recall itself 1.0-1.1 s warm, max_tokens 300 vs 700 same).

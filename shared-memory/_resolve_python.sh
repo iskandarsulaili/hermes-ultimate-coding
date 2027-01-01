@@ -11,14 +11,9 @@ if [ -n "${SHARED_MEMORY_PYTHON:-}" ] && [ -x "${SHARED_MEMORY_PYTHON}" ]; then
     printf '%s\n' "$SHARED_MEMORY_PYTHON"
     exit 0
 fi
-if [ -f "$CACHE" ]; then
-    cached="$(cat "$CACHE" 2>/dev/null || true)"
-    if [ -n "$cached" ] && [ -x "$cached" ]; then
-        printf '%s\n' "$cached"
-        exit 0
-    fi
-fi
 
+# facts.json first (0.04 s) so a hermes update that rotates the environment is picked up
+# at once; the cached path is only a fallback for when facts.json is unavailable.
 resolved="$(python3 - "$HERMES_HOME" "${HERMES_AGENT_DIR:-$HERMES_HOME/hermes-agent}" <<'PY' 2>/dev/null || true
 import hashlib, json, os, sys
 home, agent = sys.argv[1], sys.argv[2]
@@ -44,5 +39,13 @@ if [ -n "$resolved" ] && [ -x "$resolved" ]; then
     printf '%s\n' "$resolved" > "$CACHE" 2>/dev/null || true
     printf '%s\n' "$resolved"
     exit 0
+fi
+
+if [ -f "$CACHE" ]; then
+    cached="$(cat "$CACHE" 2>/dev/null || true)"
+    if [ -n "$cached" ] && [ -x "$cached" ]; then
+        printf '%s\n' "$cached"
+        exit 0
+    fi
 fi
 printf '%s\n' "python3"
