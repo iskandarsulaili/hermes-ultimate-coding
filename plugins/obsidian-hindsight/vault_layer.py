@@ -363,6 +363,7 @@ class VaultLayer:
         self._lock = threading.RLock()
         self._vault_dir: Optional[Path] = None
         self._cache: Dict[str, Note] = {}
+        self._skipped_large: List[str] = []
         self._explicit_vault = str(vault_dir) if vault_dir else None
         self.recall_notes = _env_int("OBSIDIAN_HINDSIGHT_RECALL_NOTES", 3) if recall_notes is None else max(0, int(recall_notes))
         self.recall_chars = _env_int("OBSIDIAN_HINDSIGHT_RECALL_CHARS", 480) if recall_chars is None else max(80, int(recall_chars))
@@ -440,6 +441,7 @@ class VaultLayer:
         if root is None:
             return []
         found: Dict[str, Note] = {}
+        skipped_large: List[str] = []
         try:
             real_root = root.resolve()
         except OSError:
@@ -474,6 +476,10 @@ class VaultLayer:
                         st = path.stat()
                 except OSError:
                     continue
+                if st.st_size > self.max_note_bytes:
+                    # Kept visible in status() so a note nobody can recall is not mistaken for missing.
+                    skipped_large.append(rel)
+                    continue
                 with self._lock:
                     cached = self._cache.get(rel)
                 if cached is not None and cached.mtime_ns == st.st_mtime_ns and cached.size == st.st_size:
@@ -484,6 +490,7 @@ class VaultLayer:
                     found[rel] = note
         with self._lock:
             self._cache = dict(found)
+            self._skipped_large = skipped_large[:50]
         return [found[k] for k in sorted(found)]
 
     # -- search -----------------------------------------------------------------
@@ -903,6 +910,10 @@ class VaultLayer:
             "recall_min_score": self.recall_min_score,
             "recall_min_coverage": self.recall_min_coverage,
             "write_folder": self.write_folder,
+            "skipped_large": {
+                "count": len(self._skipped_large),
+                "paths": list(self._skipped_large[:10]),
+            },
             "bridge": bridge_status(),
         }
 

@@ -349,15 +349,24 @@ class ObsidianHindsightProvider(MemoryProvider):
         ]
         if notes:
             notes_sorted = sorted(notes, key=lambda n: n.path.lower())
-            shown = notes_sorted[:_MAX_PROMPT_NOTES]
-            lines.append(f"Authored notes ({len(notes)}):")
-            for n in shown:
-                label = f"{n.path} - {n.title}" if n.title and Path(n.path).stem.lower() != n.title.lower() else n.path
-                if n.updated:
-                    label += f" (updated {n.updated})"
-                lines.append(f"- {label}")
-            if len(notes_sorted) > len(shown):
-                lines.append(f"- … and {len(notes_sorted) - len(shown)} more; use vault_search to find them.")
+            private = [n for n in notes_sorted if getattr(n, "secret", False)]
+            listed = [n for n in notes_sorted if not getattr(n, "secret", False)]
+            shown = listed[:_MAX_PROMPT_NOTES]
+            if listed:
+                lines.append(f"Authored notes ({len(listed)}):")
+                for n in shown:
+                    label = f"{n.path} - {n.title}" if n.title and Path(n.path).stem.lower() != n.title.lower() else n.path
+                    if n.updated:
+                        label += f" (updated {n.updated})"
+                    lines.append(f"- {label}")
+                if len(listed) > len(shown):
+                    lines.append(f"- … and {len(listed) - len(shown)} more; use vault_search to find them.")
+            if private:
+                # secret-looking notes are never listed or recalled automatically; do not point at them
+                lines.append(
+                    f"Hidden private notes: {len(private)} secret-looking note(s) are excluded from this list and from "
+                    "automatic recall; vault_get can still read one by path if the user names it."
+                )
         lines.append(
             "How the vault is used: relevant notes are searched and injected into your context automatically each turn. "
             "Use vault_get for a whole note, vault_search to look one up, vault_write to save a curated note the user asked "

@@ -193,6 +193,14 @@ class VaultLayerHardeningTest(unittest.TestCase):
         strict = vl.VaultLayer(self.vault, recall_min_score=50.0, recall_min_coverage=0.0)
         self.assertEqual(strict.recall("payments duitnow decision"), [])
 
+    def test_status_reports_notes_skipped_for_size(self) -> None:
+        _write(self.vault, "notes/huge.md", "# Huge\n\n" + ("word " * 200) + "\n")
+        self.assertEqual(self.layer.status()["skipped_large"]["count"], 0)
+        tiny = vl.VaultLayer(self.vault, max_note_bytes=300)
+        st = tiny.status()
+        self.assertEqual(st["skipped_large"]["count"], 1)
+        self.assertEqual(st["skipped_large"]["paths"], ["notes/huge.md"])
+
     def test_get_truncates_large_note(self) -> None:
         _write(self.vault, "notes/big.md", "# Big\n\n" + ("payload " * 2000) + "\n")
         layer = vl.VaultLayer(self.vault, get_max_chars=1000)

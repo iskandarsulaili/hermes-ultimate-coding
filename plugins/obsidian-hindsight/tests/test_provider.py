@@ -246,6 +246,16 @@ class VaultOnlyTest(unittest.TestCase):
             os.environ.pop(k, None)
         self._tmp.cleanup()
 
+    def test_prompt_block_hides_secret_looking_notes(self) -> None:
+        (self.vault / "notes").mkdir()
+        (self.vault / "notes" / "api_key.md").write_text("# API Key\n\nsk-live-abc1234567890abcdefghijkl\n", encoding="utf-8")
+        (self.vault / "notes" / "cook.md").write_text("# Cooking\n\nrecipes.\n", encoding="utf-8")
+        blk = self.provider.system_prompt_block()
+        self.assertNotIn("api_key", blk)
+        self.assertIn("notes/cook.md", blk)
+        self.assertIn("Authored notes (2):", blk)
+        self.assertIn("1 secret-looking", blk)
+
     def test_vault_only_lifecycle(self) -> None:
         names = [s["name"] for s in self.provider.get_tool_schemas()]
         self.assertEqual(

@@ -504,3 +504,28 @@ Tests: 43 unit tests pass.
    the bridge projects Hindsight back into the vault as the 4 generated files.
 5. Live module in the gateway PID 1433720 (21:30:06) is still pre-round-4; the pending
    restart-when-idle remains queued (2 active agents at last check).
+
+## 14. Adversarial sweep round 8 (2027-01-02, remaining tools, prompt privacy, oversized-note visibility)
+
+1. All 13 tools now exercised through the live provider: vault_status, vault_search,
+   vault_multi_get (2 notes returned, 1 clean "note not found" error), vault_standup (North
+   Star, Active Work, Memories, Recently updated notes), hindsight_recall (108 facts),
+   hindsight_search_pages and hindsight_list_pages (both answered: no pages yet). Tool
+   schema parity checked: the inner provider exposes 6 tools, ours 13 = those 6 + 7 vault
+   tools, zero inner tools missing; get_config_schema returns 53 fields; post_setup and
+   save_config callable.
+2. Prompt block listed secret-looking notes in its "Authored notes" list (path, title, date)
+   even though recall and search already exclude them. FIX: secret notes are dropped from the
+   list and replaced by a count ("Hidden private notes: N secret-looking note(s) ...");
+   vault_get still reads one by path when the user names it. Test added.
+3. A note above the scanner limit (256 KB) was skipped silently: scan() now records the paths
+   (capped 50) and status() reports skipped_large {count, paths}, so an oversized note is
+   visibly skipped, not missing. Test added; live vault skipped_large count 0.
+4. Provider shutdown measured 0.00 s in the harness and the process exited (the Hindsight
+   daemon-start thread is a daemon); one earlier harness probe hung at exit and did not
+   reproduce, noted as an unconfirmed harness artifact.
+5. Timers: hermes-vault-bridge.timer active (runs every 3 minutes, last 06:30:19, next
+   06:33:19). At 06:33:27 the gateway still reported the pending restart with only this
+   turn listed as an active agent, so the restart-when-idle is expected to fire right after
+   this turn ends (loads rounds 4 to 8).
+6. 49 unit tests pass.
