@@ -349,6 +349,12 @@ class ProviderHardeningTest(unittest.TestCase):
         self.assertTrue(res.get("truncated"))
         self.assertTrue(res["body"].endswith("[truncated]"))
 
+    def test_handle_tool_call_tolerates_non_dict_args(self) -> None:
+        out = self.provider.handle_tool_call("vault_search", None)
+        self.assertIn('"results"', out)
+        out = self.provider.handle_tool_call("vault_get", ["not", "a", "dict"])
+        self.assertIn('"error"', out)
+
     def test_vault_write_tool_reports_origin(self) -> None:
         res = json.loads(self.provider.handle_tool_call("vault_write", {"title": "From Tool", "content": "hello"}))
         self.assertTrue(res.get("ok"))

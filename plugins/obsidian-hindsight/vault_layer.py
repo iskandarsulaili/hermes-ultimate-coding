@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -286,9 +287,17 @@ def tokenize(text: str) -> List[str]:
 
 
 def _slugify(text: str, max_len: int = 80) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    raw = (text or "").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)
-    return (slug[:max_len].strip("-")) or "note"
+    slug = slug[:max_len].strip("-")
+    if slug:
+        return slug
+    # A title with no ASCII letters or digits (e.g. CJK) used to collapse to the same
+    # "note" slug and collide with the next such note; derive a stable hash suffix.
+    if raw.strip():
+        return "note-" + hashlib.sha1(raw.strip().encode("utf-8")).hexdigest()[:6]
+    return "note"
 
 
 def _collapse(text: str) -> str:

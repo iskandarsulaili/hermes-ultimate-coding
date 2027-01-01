@@ -234,6 +234,15 @@ class VaultLayerHardeningTest(unittest.TestCase):
         self.assertIn("error", res3)
         self.assertEqual((self.vault / res["path"]).read_text(encoding="utf-8"), before)
 
+    def test_non_latin_titles_get_distinct_slugs(self) -> None:
+        r1 = self.layer.write_note("\u62c9\u5496\u65e5\u8bb0", "first", folder="notes")
+        r2 = self.layer.write_note("\u65e5\u672c\u8a9e\u30e1\u30e2", "second", folder="notes")
+        self.assertTrue(r1.get("ok") and r2.get("ok"))
+        self.assertNotEqual(r1["path"], r2["path"])
+        self.assertIn("note-", r1["path"])
+        self.assertEqual(vl._slugify(""), "note")
+        self.assertEqual(vl._slugify("Plain Title"), "plain-title")
+
     def test_write_refuses_dot_path_segment(self) -> None:
         res = self.layer.write_note("Hidden", "x", path="notes/.hidden.md")
         self.assertIn("error", res)

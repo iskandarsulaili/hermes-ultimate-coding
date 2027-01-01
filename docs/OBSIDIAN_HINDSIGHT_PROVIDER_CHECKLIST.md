@@ -400,3 +400,30 @@ Tests: 42 unit tests pass (3 consecutive runs).
    contains facts extracted from turns made today.
 
 Tests: 43 unit tests pass.
+
+## 11. Adversarial sweep round 5 (2027-01-02, reload mechanics + input edges + slug collisions)
+
+1. Reload mechanics: SIGUSR1 is "restart when idle" (gateway/restart_when_idle.py). The 06:01:36
+   reload became a pending restart that never committed because the gateway kept counting a
+   previous chat-turn agent as running: `hermes gateway status` showed "Gateway draining for
+   restart (3 active agents)" with a stale session agent (6291f25...) "running 9m47s". The
+   running gateway (PID 1433720, started 21:30:06) therefore has round-3 code (2e7105c) but not
+   the round-4 note-size guard (57f8ebe) or the round-5 fixes. Also `systemctl --user kill -s
+   SIGUSR1` signals the whole control group: the owner-death supervisor child died (status -10,
+   self-restarted). Correct procedure: signal only the main process (`systemctl --user kill
+   --kill-whom=main -s SIGUSR1 hermes-gateway`) or `hermes gateway restart` from outside the
+   gateway; when a pending restart is blocked by active/stale agents, a service restart
+   (`systemctl --user restart hermes-gateway`, SIGTERM immediate stop) re-execs with the
+   current plugin files. Check with `hermes gateway status` for "draining for restart".
+   Scheduled a real service restart so all current plugin code is live.
+2. handle_tool_call: non-dict args (None, list) now coerce to {} instead of raising; tool calls
+   with empty or wrongly typed args across all 7 vault tools return JSON errors or results,
+   never an exception (vault_write coerces numeric content, mode is case-insensitive, unknown
+   mode rejected, vault_multi_get accepts a dict as its key list).
+3. Slug collision: a title with no ASCII letters or digits (CJK) collapsed to the same
+   notes/note.md slug, so a second such note failed with "note already exists". _slugify now
+   falls back to note-<sha1-6> for non-empty titles with no ASCII alnum (empty title stays
+   "note"). Test added: two CJK titles get distinct paths.
+4. _vault_tool wraps every vault tool in try/except returning a JSON error string; bridge CLI
+   accepts --vault (spawn argument matches argparse).
+5. 45 unit tests pass.

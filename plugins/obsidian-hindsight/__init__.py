@@ -536,6 +536,8 @@ class ObsidianHindsightProvider(MemoryProvider):
         return schemas
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs) -> str:
+        if not isinstance(args, dict):
+            args = {}
         args = args or {}
         if tool_name in _VAULT_TOOL_NAMES:
             return self._vault_tool(tool_name, args)
